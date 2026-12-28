@@ -1,0 +1,36 @@
+namespace view_image
+
+priv const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024
+
+priv fn mime_type(bytes: [u8]) -> Option<str> {
+    if bytes.len() >= 8 && bytes[0..8] == [137u8, 80, 78, 71, 13, 10, 26, 10] { return .Some("image/png") }
+    if bytes.len() >= 3 && bytes[0..3] == [255u8, 216, 255] { return .Some("image/jpeg") }
+    if bytes.len() >= 6 && (bytes[0..6] == std.bytes.of_str("GIF87a").view_of() || bytes[0..6] == std.bytes.of_str("GIF89a").view_of()) { return .Some("image/gif") }
+    if bytes.len() >= 12 && bytes[0..4] == std.bytes.of_str("RIFF").view_of() && bytes[8..12] == std.bytes.of_str("WEBP").view_of() { return .Some("image/webp") }
+    .None
+}
+
+priv fn read_image(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(path, MAX_IMAGE_BYTES) else {
+        fail Error.Local { message: "Could not read the image. Use a readable regular file no larger than 8 MiB." }
+    }
+    let .Some(mime) = mime_type(bytes.view_of()) else {
+        fail Error.Local { message: "Unsupported image format. Use PNG, JPEG, WebP, or a non-animated GIF." }
+    }
+    "data:$mime;base64,${std.enc.base64_str(bytes.view_of(), .Standard)}"
+}
+
+// Codex has no typed image item. Encode the fields before passing the raw Responses item.
+priv fn image_item(prompt: str, data_url: str) -> codex.Item {
+    let text = std.json.encode(prompt)
+    let url = std.json.encode(data_url)
+    .Raw { json: "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":$text},{\"type\":\"input_image\",\"image_url\":$url}]}" }
+}
+
+priv fn answer_text(answer: codex.Answer) -> str {
+    let parts: Vec<str> = []
+    for item in answer.items {
+        if item is .Assistant { text } { parts.push(text.clone()) }
+    }
+    std.text.join(parts, "\n\n")
+}

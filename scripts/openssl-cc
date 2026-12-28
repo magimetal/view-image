@@ -1,0 +1,23 @@
+#!/bin/sh
+# Blood 0.0.22 needs explicit OpenSSL flags for the Codex native adapter.
+set -eu
+for arg do
+    case "$arg" in
+        secure.c|*/secure.c)
+            prefix=$(brew --prefix openssl)
+            case "$prefix" in
+                /*) ;;
+                *) echo 'Expected an absolute OpenSSL prefix.' >&2; exit 1 ;;
+            esac
+            case "$prefix" in
+                *[!a-zA-Z0-9_./@+-]*) echo 'Unsupported OpenSSL prefix.' >&2; exit 1 ;;
+            esac
+            if [ ! -r "$prefix/include/openssl/ssl.h" ] || [ ! -r "$prefix/lib/libssl.dylib" ]; then
+                echo 'Install OpenSSL with brew install openssl.' >&2
+                exit 1
+            fi
+            exec /usr/bin/clang -I"$prefix/include" "-DCODEX_SSL_LIBRARY=\"$prefix/lib/libssl.dylib\"" "$@"
+            ;;
+    esac
+done
+exec /usr/bin/clang "$@"

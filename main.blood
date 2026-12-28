@@ -1,0 +1,140 @@
+namespace view_image
+
+priv const USAGE: str = "Usage: view-image login | models | logout\n       view-image --model MODEL IMAGE PROMPT\n"
+
+priv enum Command { Help, Login, Models, Logout, Ask { model: str, path: str, prompt: str } }
+priv enum Error { Local { message: str } }
+
+priv fn model_id(s: str) -> bool {
+    if s.is_empty() || s.starts_with("-") { return false }
+    for c in s.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn command(args: [str]) -> Option<Command> {
+    if args.len() == 0 { return .Some(.Help) }
+    if args.len() == 1 {
+        return match args[0] {
+            "-h" | "--help" => .Some(.Help)
+            "login" => .Some(.Login)
+            "models" => .Some(.Models)
+            "logout" => .Some(.Logout)
+            _ => .None
+        }
+    }
+    if args.len() == 4 && args[0] == "--model" && model_id(args[1]) && !args[2].is_empty() && !args[3].trim_view().is_empty() {
+        return .Some(.Ask { model: args[1].clone(), path: args[2].clone(), prompt: args[3].clone() })
+    }
+    .None
+}
+
+priv fn state_dir(create: bool) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let .Some(home) = std.sys.Env.var("HOME") else { fail Error.Local { message: "Set HOME to your home directory." } }
+    if !home.starts_with("/") { fail Error.Local { message: "HOME must be an absolute path." } }
+    let dir = std.path.join(home, ".magi-ai-image-tools")
+    if create && (try std.sys.Fs.create_dir_mode(dir, 0o700)) is .Err(e) && !(e.kind is .Exists) {
+        fail Error.Local { message: "Could not create the sign-in directory under HOME." }
+    }
+    match (try std.sys.Fs.lstat(dir)) {
+        .Err(e) if !create && e.kind is .NotFound => .None
+        .Ok(info) if info.kind is .Dir && info.mode & 0o777 == 0o700 => .Some(dir)
+        _ => fail Error.Local { message: "~/.magi-ai-image-tools must be a private directory (mode 0700), not a symlink." }
+    }
+}
+
+priv fn provider_error(e: codex.Failure) -> str {
+    match e {
+        .SignedOut | .Refused { status: 401, .. } => "Not signed in. Run view-image login."
+        .Reauthenticate | .Storage { stage: .Invalid } => "Sign-in must be renewed. Run view-image login."
+        .ContextFull => "The model's context is full. Try a shorter prompt or a smaller image."
+        .Unavailable => "Codex transport is unavailable. Check OpenSSL and the system certificate file."
+        _ => e.text()
+    }
+}
+
+bundle Runtime = { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks, codex.Secure, http.Tls }
+
+priv fn run(cmd: Command) needs { Runtime } fails { Error, std.sys.IoError } {
+    if cmd is .Help {
+        std.sys.Stdio.write_out(USAGE)?
+        return
+    }
+    if cmd is .Login {
+        let notice = codex.live_notice()
+        if !notice.is_empty() { fail Error.Local { message: notice } }
+    }
+    let .Some(dir) = state_dir(cmd is .Login)? else {
+        if cmd is .Logout {
+            std.sys.Stdio.eprintln("Signed out.")
+            return
+        }
+        fail Error.Local { message: "Not signed in. Run view-image login." }
+    }
+    let client = codex.Client { store: std.path.join(dir, "auth.json") }
+    if cmd is .Logout {
+        client.sign_out() catch { e => fail Error.Local { message: provider_error(e) } }
+        std.sys.Stdio.eprintln("Signed out.")
+        return
+    }
+    let source = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move source)
+    let cancel = source.token()
+    match cmd {
+        .Login => {
+            let login = client.start_login() catch { e => fail Error.Local { message: provider_error(e) } }
+            std.sys.Stdio.eprintln("Open this URL in a browser on this machine to sign in:\n${login.url}\nWaiting for sign-in (up to 3 minutes)…")
+            client.finish_login(move login, cancel) catch { e => fail Error.Local { message: provider_error(e) } }
+            std.sys.Stdio.eprintln("Signed in. Run view-image models to list model IDs.")
+        }
+        .Models => {
+            let models = client.models(cancel) catch { e => fail Error.Local { message: provider_error(e) } }
+            let out = ""
+            for model in models {
+                if model_id(model.name) { out.push("${model.name}\n") }
+            }
+            if out.is_empty() { fail Error.Local { message: "Codex did not list any models for this account." } }
+            std.sys.Stdio.write_out(out)?
+        }
+        .Ask { model, path, prompt } => {
+            let image = read_image(path)?
+            let .Ok(random) = try std.sys.Random.bytes(16) else { fail Error.Local { message: "Could not create a request ID." } }
+            let request = codex.Request {
+                model: model.clone()
+                instructions: "Answer the user's question about the image. Be specific and only use visible evidence. If something is unclear, say so."
+                thread: std.enc.base64_str(random.view_of(), .UrlNoPad)
+                items: [image_item(prompt, image)]
+            }
+            let answer = client.respond(request, cancel, { (_update: codex.Update) -> () => () }) catch { e => fail Error.Local { message: provider_error(e) } }
+            let text = answer_text(answer)
+            if text.trim_view().is_empty() { fail Error.Local { message: "Codex returned no text." } }
+            if !text.ends_with("\n") { text.push("\n") }
+            std.sys.Stdio.write_out(text)?
+        }
+        .Help | .Logout => {}
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, codex.Secure, codex.Verified(codex.SYSTEM_CA) } {
+        let args = std.os.args()
+        let .Some(cmd) = command(args.view_of()) else {
+            std.sys.Stdio.eprintln("Expected a command or --model MODEL IMAGE PROMPT (nonempty prompt).\n$USAGE")
+            return 2
+        }
+        run(cmd) catch {
+            Error.Local { message } => {
+                std.sys.Stdio.eprintln(message)
+                return 1
+            }
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Could not write to stdout.")
+                return 1
+            }
+        }
+        0
+    }
+}

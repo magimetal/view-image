@@ -1,0 +1,44 @@
+# view-image
+
+Ask a Codex model a question about one local image. The CLI uses your ChatGPT subscription through [magi-code-blood's Codex client](https://github.com/magimetal/magi-code-blood/tree/main/packages/codex). It does not need an OpenAI API key or the official Codex CLI.
+
+## Build
+
+Live requests require Apple silicon macOS, Blood 0.0.22, the Xcode Command Line Tools, and Homebrew OpenSSL. From this directory:
+
+```sh
+brew install openssl
+blood pkg fetch
+BLOOD_CC="$PWD/scripts/openssl-cc" blood build -o ./view-image
+```
+
+Use the compiler wrapper above. Without it, the Codex dependency builds a stub that cannot make live requests. The client verifies TLS with OpenSSL and uses the system roots at `/etc/ssl/cert.pem`. This integration is experimental and not for production use.
+
+## Install
+
+After building, copy the binary into a directory on your PATH:
+
+```sh
+mkdir -p "$HOME/.local/bin"
+install -m 755 ./view-image "$HOME/.local/bin/view-image"
+view-image --help
+```
+
+If `~/.local/bin` is not on your PATH, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` and open a new terminal. The installed binary still needs Homebrew OpenSSL. To update it, rebuild and repeat the `install` command.
+
+## Use
+
+```sh
+view-image login
+view-image models
+view-image --model MODEL_ID "./my screenshot.png" 'What does the error message say?'
+view-image logout
+```
+
+Open the URL printed by `login` in a browser on the same machine. Keep the CLI running so it can receive the callback on local port 1455. Copy a model ID from `models` into `--model`. The account's model list can include models that do not accept images.
+
+Use a PNG, JPEG, WebP, or non-animated GIF up to 8 MiB. Quote the image path and prompt if they contain spaces. A successful image request prints only the completed answer to stdout. Errors go to stderr. Exit status is 2 for bad arguments and 1 for an operation that fails.
+
+The prompt and image bytes are sent to Codex. The CLI does not save them or the reply. It keeps sign-in state in `~/.magi-ai-image-tools/`, separate from other Codex tools. Use a trusted local home directory and keep this directory private (mode 0700). `logout` removes this CLI's local sign-in.
+
+Run `blood test` for offline tests.

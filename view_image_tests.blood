@@ -1,0 +1,70 @@
+namespace view_image
+
+test "commands accept one model, one image and one quoted prompt" {
+    assert command([]) is .Some(.Help)
+    assert command(["login"]) is .Some(.Login)
+    assert command(["models"]) is .Some(.Models)
+    assert command(["logout"]) is .Some(.Logout)
+    let .Some(.Ask { model, path, prompt }) = command(["--model", "gpt-5.4", "my photo.png", " What is that? "]) else {
+        assert false
+        return
+    }
+    assert model == "gpt-5.4" && path == "my photo.png" && prompt == " What is that? "
+    assert command(["login", "extra"]).is_none()
+    assert command(["--model", "m", "x", "\n "]).is_none()
+    assert command(["--model", "m;routing", "x", "prompt"]).is_none()
+    assert command(["--model", "m", "x"]).is_none()
+}
+
+test "image type comes from bytes, not the filename" {
+    assert mime_type([137u8, 80, 78, 71, 13, 10, 26, 10]) == .Some("image/png")
+    assert mime_type([255u8, 216, 255]) == .Some("image/jpeg")
+    assert mime_type(std.bytes.of_str("GIF89a").view_of()) == .Some("image/gif")
+    assert mime_type(std.bytes.of_str("RIFFabcdWEBP").view_of()) == .Some("image/webp")
+    assert mime_type(std.bytes.of_str("RIFFabcdWAVE").view_of()).is_none()
+    assert mime_type(std.bytes.of_str("GIF89").view_of()).is_none()
+    assert mime_type(std.bytes.of_str("").view_of()).is_none()
+}
+
+test "image and escaped prompt reach the same user message in the Codex wire body" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/sample", [255u8, 216, 255, 0])?
+        let data_url = read_image("/sample")?
+        assert data_url == "data:image/jpeg;base64,/9j/AA=="
+        let prompt = "What does \"設定\" mean?\nLine 2: \\"
+        let request = codex.Request { model: "vision", thread: "sample", instructions: "Read the image", items: [image_item(prompt, data_url)] }
+        let root = std.json.Value.parse(request.body())?
+        let .Some(input) = root.get_view("input") else { assert false; return }
+        assert input.len() == 1
+        let .Some(user) = input.at_view(0) else { assert false; return }
+        assert user.get_view("role") is .Some(.Str { value: "user" })
+        let .Some(content) = user.get_view("content") else { assert false; return }
+        assert content.len() == 2
+        let .Some(text) = content.at_view(0) else { assert false; return }
+        let .Some(image) = content.at_view(1) else { assert false; return }
+        assert text.get_view("type") is .Some(.Str { value: "input_text" })
+        assert text.get_view("text") is .Some(.Str { value }) && value == prompt
+        assert image.get_view("type") is .Some(.Str { value: "input_image" })
+        assert image.get_view("image_url") is .Some(.Str { value }) && value == data_url
+    }
+}
+
+test "image loading rejects oversized files, directories and unknown headers" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("/folder")?
+        std.sys.Fs.write("/not-an-image.png", [0u8])?
+        std.sys.Fs.write("/oversized", Vec.filled(MAX_IMAGE_BYTES + 1, 0u8))?
+        assert (try read_image("/folder")).is_err()
+        assert (try read_image("/not-an-image.png")).is_err()
+        assert (try read_image("/oversized")).is_err()
+    }
+}
+
+test "output uses only final assistant messages" {
+    let answer = codex.Answer { items: [
+        .Thought { text: "not for stdout" }, .Raw { json: "{}" },
+        .Assistant { text: "First" }, .Assistant { text: "Second" }
+    ] }
+    assert answer_text(answer) == "First\n\nSecond"
+    assert answer_text(codex.Answer {}).is_empty()
+}
