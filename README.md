@@ -1,6 +1,6 @@
 # view-image
 
-Ask a Codex model a question about one local image. The CLI uses your ChatGPT subscription through [magi-code-blood's Codex client](https://github.com/magimetal/magi-code-blood/tree/main/packages/codex). It does not need an OpenAI API key or the official Codex CLI.
+Ask a Codex model one question about up to four local images. The CLI uses your ChatGPT subscription through [magi-code-blood's Codex client](https://github.com/magimetal/magi-code-blood/tree/main/packages/codex). It does not need an OpenAI API key or the official Codex CLI.
 
 ## Build
 
@@ -32,13 +32,22 @@ If `~/.local/bin` is not on your PATH, add `export PATH="$HOME/.local/bin:$PATH"
 view-image login
 view-image models
 view-image --model MODEL_ID "./my screenshot.png" 'What does the error message say?'
+view-image --model MODEL_ID before.png after.png 'What changed from image 1 to image 2?'
 view-image logout
 ```
 
 Open the URL printed by `login` in a browser on the same machine. Keep the CLI running so it can receive the callback on local port 1455. Copy a model ID from `models` into `--model`. The account's model list can include models that do not accept images.
 
-Use a PNG, JPEG, WebP, or non-animated GIF up to 8 MiB. Quote the image path and prompt if they contain spaces. A successful image request prints only the completed answer to stdout. Errors go to stderr. Exit status is 2 for bad arguments and 1 for an operation that fails.
+Pass one to four image paths followed by a single quoted prompt. Quote each path that contains spaces. The model receives all images in one message, in the order you supply them. Each file can be a PNG, JPEG, WebP, or non-animated GIF up to 8 MiB.
+
+A successful image request prints only the completed answer to stdout. Errors go to stderr. Exit status is 2 for bad arguments and 1 for an operation that fails.
 
 The prompt and image bytes are sent to Codex. The CLI does not save them or the reply. It keeps sign-in state in `~/.magi-ai-image-tools/`, separate from other Codex tools. Use a trusted local home directory and keep this directory private (mode 0700). `logout` removes this CLI's local sign-in.
+
+## Agent skill
+
+See [`skills/view-image/SKILL.md`](skills/view-image/SKILL.md) for agent instructions on inspecting images with the CLI.
+
+## Tests
 
 Run `blood test` for offline tests.

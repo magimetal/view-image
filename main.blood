@@ -1,8 +1,8 @@
 namespace view_image
 
-priv const USAGE: str = "Usage: view-image login | models | logout\n       view-image --model MODEL IMAGE PROMPT\n"
+priv const USAGE: str = "Usage: view-image login | models | logout\n       view-image --model MODEL IMAGE [IMAGE ...] PROMPT\n       Pass 1 to 4 images (up to 8 MiB each) and one nonempty prompt.\n"
 
-priv enum Command { Help, Login, Models, Logout, Ask { model: str, path: str, prompt: str } }
+priv enum Command { Help, Login, Models, Logout, Ask { model: str, paths: Vec<str>, prompt: str } }
 priv enum Error { Local { message: str } }
 
 priv fn model_id(s: str) -> bool {
@@ -26,10 +26,16 @@ priv fn command(args: [str]) -> Option<Command> {
             _ => .None
         }
     }
-    if args.len() == 4 && args[0] == "--model" && model_id(args[1]) && !args[2].is_empty() && !args[3].trim_view().is_empty() {
-        return .Some(.Ask { model: args[1].clone(), path: args[2].clone(), prompt: args[3].clone() })
+    // Two model arguments, one to four paths, then the single prompt.
+    if args.len() < 4 || args.len() > 7 || args[0] != "--model" || !model_id(args[1]) { return .None }
+    let last = args.len() - 1
+    if args[last].trim_view().is_empty() { return .None }
+    let paths: Vec<str> = []
+    for path in args[2..last] {
+        if path.is_empty() { return .None }
+        paths.push(path.clone())
     }
-    .None
+    .Some(.Ask { model: args[1].clone(), paths, prompt: args[last].clone() })
 }
 
 priv fn state_dir(create: bool) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { Error } {
@@ -99,14 +105,14 @@ priv fn run(cmd: Command) needs { Runtime } fails { Error, std.sys.IoError } {
             if out.is_empty() { fail Error.Local { message: "Codex did not list any models for this account." } }
             std.sys.Stdio.write_out(out)?
         }
-        .Ask { model, path, prompt } => {
-            let image = read_image(path)?
+        .Ask { model, paths, prompt } => {
+            let message = image_item(prompt, paths)?
             let .Ok(random) = try std.sys.Random.bytes(16) else { fail Error.Local { message: "Could not create a request ID." } }
             let request = codex.Request {
                 model: model.clone()
-                instructions: "Answer the user's question about the image. Be specific and only use visible evidence. If something is unclear, say so."
+                instructions: "Answer the user's question about the supplied images in order. Be specific and only use visible evidence. If something is unclear, say so."
                 thread: std.enc.base64_str(random.view_of(), .UrlNoPad)
-                items: [image_item(prompt, image)]
+                items: [message]
             }
             let answer = client.respond(request, cancel, { (_update: codex.Update) -> () => () }) catch { e => fail Error.Local { message: provider_error(e) } }
             let text = answer_text(answer)
@@ -122,7 +128,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, codex.Secure, codex.Verified(codex.SYSTEM_CA) } {
         let args = std.os.args()
         let .Some(cmd) = command(args.view_of()) else {
-            std.sys.Stdio.eprintln("Expected a command or --model MODEL IMAGE PROMPT (nonempty prompt).\n$USAGE")
+            std.sys.Stdio.eprintln("Invalid arguments.\n$USAGE")
             return 2
         }
         run(cmd) catch {

@@ -5,15 +5,29 @@ test "commands accept one model, one image and one quoted prompt" {
     assert command(["login"]) is .Some(.Login)
     assert command(["models"]) is .Some(.Models)
     assert command(["logout"]) is .Some(.Logout)
-    let .Some(.Ask { model, path, prompt }) = command(["--model", "gpt-5.4", "my photo.png", " What is that? "]) else {
+    let .Some(.Ask { model, paths, prompt }) = command(["--model", "gpt-5.4", "my photo.png", " What is that? "]) else {
         assert false
         return
     }
-    assert model == "gpt-5.4" && path == "my photo.png" && prompt == " What is that? "
+    assert model == "gpt-5.4" && paths == ["my photo.png"] && prompt == " What is that? "
     assert command(["login", "extra"]).is_none()
     assert command(["--model", "m", "x", "\n "]).is_none()
     assert command(["--model", "m;routing", "x", "prompt"]).is_none()
     assert command(["--model", "m", "x"]).is_none()
+}
+
+test "two to four ordered paths precede one prompt" {
+    for count in 2..=4 {
+        let args: Vec<str> = ["--model", "vision"]
+        for i in 0..count { args.push("image $i.png") }
+        args.push("Compare them")
+        let .Some(.Ask { paths, prompt, .. }) = command(args) else { assert false; return }
+        assert prompt == "Compare them" && paths.len() == count
+        for i in 0..count { assert paths[i] == "image $i.png" }
+    }
+    assert command(["--model", "m", "a", "b", "c", "d", "e", "compare"]).is_none()
+    assert command(["--model", "m", "a", "", "b", "compare"]).is_none()
+    assert command(["--model", "m", "a", "b", " "]).is_none()
 }
 
 test "image type comes from bytes, not the filename" {
@@ -29,10 +43,9 @@ test "image type comes from bytes, not the filename" {
 test "image and escaped prompt reach the same user message in the Codex wire body" {
     provide { std.sys.MemFs } {
         std.sys.Fs.write("/sample", [255u8, 216, 255, 0])?
-        let data_url = read_image("/sample")?
-        assert data_url == "data:image/jpeg;base64,/9j/AA=="
+        let data_url = "data:image/jpeg;base64,/9j/AA=="
         let prompt = "What does \"設定\" mean?\nLine 2: \\"
-        let request = codex.Request { model: "vision", thread: "sample", instructions: "Read the image", items: [image_item(prompt, data_url)] }
+        let request = codex.Request { model: "vision", thread: "sample", instructions: "Read the image", items: [image_item(prompt, ["/sample"])?] }
         let root = std.json.Value.parse(request.body())?
         let .Some(input) = root.get_view("input") else { assert false; return }
         assert input.len() == 1
@@ -49,14 +62,38 @@ test "image and escaped prompt reach the same user message in the Codex wire bod
     }
 }
 
+test "four images share one prompt in argument order" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/jpeg", [255u8, 216, 255, 0])?
+        std.sys.Fs.write("/gif", std.bytes.of_str("GIF89a"))?
+        std.sys.Fs.write("/png", [137u8, 80, 78, 71, 13, 10, 26, 10])?
+        std.sys.Fs.write("/webp", std.bytes.of_str("RIFFabcdWEBP"))?
+        let item = image_item("Compare", ["/png", "/jpeg", "/webp", "/gif"])?
+        let user = std.json.Value.parse(item.wire())?
+        let .Some(content) = user.get_view("content") else { assert false; return }
+        assert content.len() == 5
+        let .Some(first) = content.at_view(0) else { assert false; return }
+        assert first.get_view("text") is .Some(.Str { value: "Compare" })
+        let urls = ["data:image/png;base64,iVBORw0KGgo=", "data:image/jpeg;base64,/9j/AA==",
+                    "data:image/webp;base64,UklGRmFiY2RXRUJQ", "data:image/gif;base64,R0lGODlh"]
+        for i in 0..urls.len() {
+            let .Some(image) = content.at_view(i + 1) else { assert false; return }
+            assert image.get_view("type") is .Some(.Str { value: "input_image" })
+            assert image.get_view("image_url") is .Some(.Str { value }) && value == urls[i]
+        }
+    }
+}
+
 test "image loading rejects oversized files, directories and unknown headers" {
     provide { std.sys.MemFs } {
         std.sys.Fs.create_dir("/folder")?
         std.sys.Fs.write("/not-an-image.png", [0u8])?
         std.sys.Fs.write("/oversized", Vec.filled(MAX_IMAGE_BYTES + 1, 0u8))?
-        assert (try read_image("/folder")).is_err()
-        assert (try read_image("/not-an-image.png")).is_err()
-        assert (try read_image("/oversized")).is_err()
+        std.sys.Fs.write("/first", [255u8, 216, 255])?
+        for path in ["/folder", "/not-an-image.png", "/oversized", "/missing"] {
+            let .Err(.Local { message }) = try image_item("compare", ["/first", path.clone()]) else { assert false; return }
+            assert message.contains("image 2")
+        }
     }
 }
 

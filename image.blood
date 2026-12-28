@@ -10,21 +10,25 @@ priv fn mime_type(bytes: [u8]) -> Option<str> {
     .None
 }
 
-priv fn read_image(path: str) -> str needs { std.sys.Fs } fails { Error } {
-    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(path, MAX_IMAGE_BYTES) else {
-        fail Error.Local { message: "Could not read the image. Use a readable regular file no larger than 8 MiB." }
-    }
-    let .Some(mime) = mime_type(bytes.view_of()) else {
-        fail Error.Local { message: "Unsupported image format. Use PNG, JPEG, WebP, or a non-animated GIF." }
-    }
-    "data:$mime;base64,${std.enc.base64_str(bytes.view_of(), .Standard)}"
-}
-
-// Codex has no typed image item. Encode the fields before passing the raw Responses item.
-priv fn image_item(prompt: str, data_url: str) -> codex.Item {
+// Build one user message. Only the prompt needs escaping: the media types are
+// fixed and standard base64 contains no JSON quotes or backslashes.
+priv fn image_item(prompt: str, paths: [str]) -> codex.Item needs { std.sys.Fs } fails { Error } {
     let text = std.json.encode(prompt)
-    let url = std.json.encode(data_url)
-    .Raw { json: "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":$text},{\"type\":\"input_image\",\"image_url\":$url}]}" }
+    let json = "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":$text}"
+    for i in 0..paths.len() {
+        let number = i + 1
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(paths[i], MAX_IMAGE_BYTES) else {
+            fail Error.Local { message: "Could not read image $number. Use a readable regular file no larger than 8 MiB." }
+        }
+        let .Some(mime) = mime_type(bytes.view_of()) else {
+            fail Error.Local { message: "Unsupported format for image $number. Use PNG, JPEG, WebP, or a non-animated GIF." }
+        }
+        json.push(",{\"type\":\"input_image\",\"image_url\":\"data:$mime;base64,")
+        std.enc.push_base64(mut json, bytes.view_of(), bytes.len(), .Standard)
+        json.push("\"}")
+    }
+    json.push("]}")
+    .Raw { json }
 }
 
 priv fn answer_text(answer: codex.Answer) -> str {
