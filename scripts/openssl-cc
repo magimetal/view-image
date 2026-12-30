@@ -1,5 +1,5 @@
 #!/bin/sh
-# Blood 0.0.22 needs explicit OpenSSL flags for the Codex native adapter.
+# The Codex native adapter needs the Homebrew OpenSSL headers and library path.
 set -eu
 for arg do
     case "$arg" in

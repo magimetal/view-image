@@ -1,16 +1,16 @@
 Package {
     name: "view_image"
     entry: "view_image.main"
-    toolchain: "0.0.22"
+    toolchain: "0.0.27"
     deps: [Dep { name: "codex", source: .Git {
         url: "https://github.com/magimetal/magi-code-blood.git"
-        rev: "c1abeba686eae735a86fb3d787976c7ec01162d5"
+        rev: "7f8b0a87a9656398af7c4a6001ede128e55e865d"
         path: "packages/codex"
     }, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
     grants: [
-        Grant { via: ["codex", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["codex", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["codex", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["codex", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["codex", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { source: .Blood, via: ["codex", "http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["codex", "http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["codex", "http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }

@@ -3,11 +3,11 @@ namespace view_image
 priv const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024
 
 priv fn mime_type(bytes: [u8]) -> Option<str> {
-    if bytes.len() >= 8 && bytes[0..8] == [137u8, 80, 78, 71, 13, 10, 26, 10] { return .Some("image/png") }
-    if bytes.len() >= 3 && bytes[0..3] == [255u8, 216, 255] { return .Some("image/jpeg") }
-    if bytes.len() >= 6 && (bytes[0..6] == std.bytes.of_str("GIF87a").view_of() || bytes[0..6] == std.bytes.of_str("GIF89a").view_of()) { return .Some("image/gif") }
-    if bytes.len() >= 12 && bytes[0..4] == std.bytes.of_str("RIFF").view_of() && bytes[8..12] == std.bytes.of_str("WEBP").view_of() { return .Some("image/webp") }
-    .None
+    let mime = std.mime.sniff(bytes)
+    match mime {
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif" => .Some(mime)
+        _ => .None
+    }
 }
 
 // Build one user message. Only the prompt needs escaping: the media types are

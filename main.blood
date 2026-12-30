@@ -62,7 +62,7 @@ priv fn provider_error(e: codex.Failure) -> str {
     }
 }
 
-bundle Runtime = { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks, codex.Secure, http.Tls }
+bundle Runtime = { codex.Web, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random }
 
 priv fn run(cmd: Command) needs { Runtime } fails { Error, std.sys.IoError } {
     if cmd is .Help {

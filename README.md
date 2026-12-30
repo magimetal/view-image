@@ -4,13 +4,18 @@ Ask a Codex model one question about up to four local images. The CLI uses your 
 
 ## Build
 
-Live requests require Apple silicon macOS, Blood 0.0.22, the Xcode Command Line Tools, and Homebrew OpenSSL. From this directory:
+Live requests require Apple silicon macOS, Blood 0.0.27, the Xcode Command Line Tools, and Homebrew OpenSSL. From this directory, with no toolchain override:
 
 ```sh
+unset BLOOD_TOOLCHAIN
+blood --version  # Expect 0.0.27 from the package pin.
 brew install openssl
 blood pkg fetch
-BLOOD_CC="$PWD/scripts/openssl-cc" blood build -o ./view-image
+BLOOD_CC="$PWD/scripts/openssl-cc" blood check
+BLOOD_CC="$PWD/scripts/openssl-cc" blood build --frozen -o ./view-image
 ```
+
+`blood pkg fetch` verifies the locked dependencies. `blood check` records the checked source for the frozen build.
 
 Use the compiler wrapper above. Without it, the Codex dependency builds a stub that cannot make live requests. The client verifies TLS with OpenSSL and uses the system roots at `/etc/ssl/cert.pem`. This integration is experimental and not for production use.
 
@@ -38,7 +43,7 @@ view-image logout
 
 Open the URL printed by `login` in a browser on the same machine. Keep the CLI running so it can receive the callback on local port 1455. Copy a model ID from `models` into `--model`. The account's model list can include models that do not accept images.
 
-Pass one to four image paths followed by a single quoted prompt. Quote each path that contains spaces. The model receives all images in one message, in the order you supply them. Each file can be a PNG, JPEG, WebP, or non-animated GIF up to 8 MiB.
+Pass one to four image paths followed by a single quoted prompt. Quote each path that contains spaces. The model receives all images in one message, in the order you supply them. Each file can be a PNG, JPEG, WebP, or non-animated GIF up to 8 MiB. The CLI checks the file signature, not the GIF frame count.
 
 A successful image request prints only the completed answer to stdout. Errors go to stderr. Exit status is 2 for bad arguments and 1 for an operation that fails.
 
@@ -50,4 +55,21 @@ See [`skills/view-image/SKILL.md`](skills/view-image/SKILL.md) for agent instruc
 
 ## Tests
 
-Run `blood test` for offline tests.
+Run the offline checks without an account or OpenSSL:
+
+```sh
+blood pkg fetch
+blood check
+blood lint
+BLOOD_NO_VERDICT_CACHE=1 blood test
+BLOOD_NO_VERDICT_CACHE=1 blood test --release --guard
+```
+
+On macOS with Homebrew OpenSSL, use the wrapper and require the offline check for the native adapter and system roots:
+
+```sh
+BLOOD_CC="$PWD/scripts/openssl-cc" VIEW_IMAGE_REQUIRE_OPENSSL=1 BLOOD_NO_VERDICT_CACHE=1 blood test
+BLOOD_CC="$PWD/scripts/openssl-cc" VIEW_IMAGE_REQUIRE_OPENSSL=1 BLOOD_NO_VERDICT_CACHE=1 blood test --release --guard
+```
+
+These tests do not open the sign-in port or send requests to Codex.
