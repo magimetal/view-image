@@ -1,6 +1,8 @@
 namespace view_image
 
 priv const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024
+priv const MAX_GIF_PIXELS: u64 = 8_294_400
+priv const MAX_GIF_CHUNKS: u64 = 65_536
 
 priv fn mime_type(bytes: [u8]) -> Option<str> {
     let mime = std.mime.sniff(bytes)
@@ -8,6 +10,18 @@ priv fn mime_type(bytes: [u8]) -> Option<str> {
         "image/png" | "image/jpeg" | "image/webp" | "image/gif" => .Some(mime)
         _ => .None
     }
+}
+
+priv fn eligible_mime_type(bytes: [u8]) -> Option<str> fails { image.Error } {
+    let mime = mime_type(bytes)
+    if mime is .Some("image/gif") {
+        let caps = image.Caps { max_pixels: MAX_GIF_PIXELS, max_chunks: MAX_GIF_CHUNKS }
+        let reader = image.gif_open(bytes, caps)?
+        if image.gif_next(bytes, mut reader)? is .None { return .None }
+        // A second step must reach the trailer, not return another frame.
+        if image.gif_next(bytes, mut reader)? is .Some(_) { return .None }
+    }
+    mime
 }
 
 // Build one user message. Only the prompt needs escaping: the media types are
@@ -20,7 +34,14 @@ priv fn image_item(prompt: str, paths: [str]) -> codex.Item needs { std.sys.Fs }
         let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(paths[i], MAX_IMAGE_BYTES) else {
             fail Error.Local { message: "Could not read image $number. Use a readable regular file no larger than 8 MiB." }
         }
-        let .Some(mime) = mime_type(bytes.view_of()) else {
+        let eligible = try eligible_mime_type(bytes.view_of())
+        if eligible is .Err(.PixelLimit { .. }) {
+            fail Error.Local { message: "GIF image $number exceeds the 8,294,400-pixel limit." }
+        }
+        if eligible is .Err(_) {
+            fail Error.Local { message: "Could not decode GIF image $number." }
+        }
+        let .Ok(.Some(mime)) = eligible else {
             fail Error.Local { message: "Unsupported format for image $number. Use PNG, JPEG, WebP, or a non-animated GIF." }
         }
         json.push(",{\"type\":\"input_image\",\"image_url\":\"data:$mime;base64,")

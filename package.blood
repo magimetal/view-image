@@ -6,7 +6,9 @@ Package {
         url: "https://github.com/magimetal/magi-code-blood.git"
         rev: "7f8b0a87a9656398af7c4a6001ede128e55e865d"
         path: "packages/codex"
-    }, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    }, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+    ]
     grants: [
         Grant { source: .Blood, via: ["codex", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Grant { source: .Blood, via: ["codex", "http", "schedule"], caps: [.Clock] }

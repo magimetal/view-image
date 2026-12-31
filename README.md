@@ -43,7 +43,9 @@ view-image logout
 
 Open the URL printed by `login` in a browser on the same machine. Keep the CLI running so it can receive the callback on local port 1455. Copy a model ID from `models` into `--model`. The account's model list can include models that do not accept images.
 
-Pass one to four image paths followed by a single quoted prompt. Quote each path that contains spaces. The model receives all images in one message, in the order you supply them. Each file can be a PNG, JPEG, WebP, or non-animated GIF up to 8 MiB. The CLI checks the file signature, not the GIF frame count.
+Pass one to four image paths followed by a single quoted prompt. Quote each path that contains spaces. The model receives all images in one message, in the order you supply them. Each file can be a PNG, JPEG, WebP, or single-frame GIF up to 8 MiB. The CLI checks the file signature and uses Blood's image decoder to check that a GIF has one decoded frame followed by a trailer. It sends the original bytes unchanged.
+
+The GIF canvas and frame are capped at 8,294,400 pixels (3840 × 2160) to bound the decoder's canvas and pixel index buffers. The decoder caps GIF records and extension sub-blocks at 65,536 chunks to bound the work on files with many small metadata blocks. The 8 MiB file limit bounds the image-data sub-blocks.
 
 A successful image request prints only the completed answer to stdout. Errors go to stderr. Exit status is 2 for bad arguments and 1 for an operation that fails.
 

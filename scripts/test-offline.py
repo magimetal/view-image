@@ -30,6 +30,10 @@ READ_ERROR = b"Could not read image 2. Use a readable regular file no larger tha
 FORMAT_ERROR = b"Unsupported format for image 2. Use PNG, JPEG, WebP, or a non-animated GIF.\n"
 ACCESS, ACCOUNT = "synthetic-access-secret", "synthetic-account"
 PROMPT = 'What does "設定" mean?\nLine 2: \\'
+# A 1x1 logical screen, a two-color palette, and LZW codes clear, 0, end.
+GIF_SCREEN = bytes.fromhex("01000100800000000000ffffff")
+GIF_FRAME = bytes.fromhex("2c0000000001000100000202440100")
+GIF_COMMENT = b"\x21\xfe\x02\x2c\x3b\x00"
 
 
 def require(ok, label):
@@ -309,7 +313,18 @@ def provider_checks(scratch, sandbox, binary, server, images, oversized):
          err=b"Codex did not list any models for this account.\n")
     completed = stream(output("Completed answer.\n"), COMPLETE)
     ask("one image, keep final newline", images[:1], [completed], out=b"Completed answer.\n")
-    ask("four images, including exactly 8 MiB", images, [completed], out=b"Completed answer.\n")
+    ask("four images, including GIF89a and exactly 8 MiB", images, [completed], out=b"Completed answer.\n")
+    still = scratch / "still87.gif"
+    still.write_bytes(b"GIF87a" + GIF_SCREEN + GIF_FRAME + b";")
+    ask("single-frame GIF87a", [(still, "image/gif")], [completed], out=b"Completed answer.\n")
+
+    animated = scratch / "animated.gif"
+    animated.write_bytes(b"GIF89a" + GIF_SCREEN + GIF_FRAME * 2 + b";")
+    ask("animated second image", [images[0], (animated, "image/gif"), images[1]], status=1, err=FORMAT_ERROR)
+    large_gif = scratch / "large.gif"
+    large_gif.write_bytes(b"GIF89a\x01\x0f\x70\x08" + GIF_SCREEN[4:] + GIF_FRAME + b";")  # 3841x2160
+    ask("GIF over the pixel limit as second image", [images[0], (large_gif, "image/gif")],
+        status=1, err=b"GIF image 2 exceeds the 8,294,400-pixel limit.\n")
 
     invalid = scratch / "not an image.png"
     invalid.write_bytes(b"not an image")
@@ -353,7 +368,7 @@ def main():
                                           ("spaced image.dat", "limit.jpg", "third.webp", "fourth.gif", "over.jpg")]
         png.write_bytes(b"\x89PNG\r\n\x1a\n")
         webp.write_bytes(b"RIFFabcdWEBP")
-        gif.write_bytes(b"GIF89a")
+        gif.write_bytes(b"GIF89a" + GIF_SCREEN + GIF_COMMENT + GIF_FRAME + b";")
         for path, size in ((jpeg, LIMIT), (oversized, LIMIT + 1)):
             with path.open("wb") as file:
                 file.write(b"\xff\xd8\xff")
