@@ -16,6 +16,13 @@ test "commands accept one model, one image and one quoted prompt" {
     assert command(["--model", "m", "x"]).is_none()
 }
 
+test "model IDs use ASCII letters, digits, dots, underscores and internal hyphens" {
+    for id in ["AZaz09", "Vision_2.1-beta", "_", "."] { assert model_id(id) }
+    for id in ["", "-flag", "é", "設定", "vision 2", "vision/2", "vision:2", "vision@2", "vision[2", "vision\n"] {
+        assert !model_id(id)
+    }
+}
+
 test "two to four ordered paths precede one prompt" {
     for count in 2..=4 {
         let args: Vec<str> = ["--model", "vision"]
