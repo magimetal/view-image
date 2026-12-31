@@ -96,12 +96,18 @@ test "image loading rejects oversized files, directories and unknown headers" {
     provide { std.sys.MemFs } {
         std.sys.Fs.create_dir("/folder")?
         std.sys.Fs.write("/not-an-image.png", [0u8])?
-        std.sys.Fs.write("/oversized", Vec.filled(MAX_IMAGE_BYTES + 1, 0u8))?
+        let oversized = Vec.filled(MAX_IMAGE_BYTES + 1, 0u8)
+        oversized[0] = 255u8
+        oversized[1] = 216u8
+        oversized[2] = 255u8
+        std.sys.Fs.write("/oversized", oversized)?
         std.sys.Fs.write("/first", [255u8, 216, 255])?
-        for path in ["/folder", "/not-an-image.png", "/oversized", "/missing"] {
+        for path in ["/folder", "/oversized", "/missing"] {
             let .Err(.Local { message }) = try image_item("compare", ["/first", path.clone()]) else { assert false; return }
-            assert message.contains("image 2")
+            assert message.starts_with("Could not read image 2.")
         }
+        let .Err(.Local { message }) = try image_item("compare", ["/first", "/not-an-image.png"]) else { assert false; return }
+        assert message.starts_with("Unsupported format for image 2.")
     }
 }
 

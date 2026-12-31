@@ -55,21 +55,16 @@ See [`skills/view-image/SKILL.md`](skills/view-image/SKILL.md) for agent instruc
 
 ## Tests
 
-Run the offline checks without an account or OpenSSL:
+Run the offline suite from the repo root on Apple silicon macOS:
 
 ```sh
-blood pkg fetch
-blood check
-blood lint
-BLOOD_NO_VERDICT_CACHE=1 blood test
-BLOOD_NO_VERDICT_CACHE=1 blood test --release --guard
+python3 scripts/test-offline.py
 ```
 
-On macOS with Homebrew OpenSSL, use the wrapper and require the offline check for the native adapter and system roots:
+Use Python 3 and the [build prerequisites](#build). Run `blood pkg fetch` once if you need to populate the locked dependency cache. The suite checks that cache offline.
 
-```sh
-BLOOD_CC="$PWD/scripts/openssl-cc" VIEW_IMAGE_REQUIRE_OPENSSL=1 BLOOD_NO_VERDICT_CACHE=1 blood test
-BLOOD_CC="$PWD/scripts/openssl-cc" VIEW_IMAGE_REQUIRE_OPENSSL=1 BLOOD_NO_VERDICT_CACHE=1 blood test --release --guard
-```
+The suite builds the unmodified CLI with the OpenSSL wrapper and checks OpenSSL and the system CA file without signing in. It also checks that a stub build refuses to sign in. Both CLIs run with disposable homes and no network access. A separate build in a temporary source copy may connect only to the loopback HTTP fixture. It uses synthetic credentials to check model filtering, image bytes and order, the size limit, streamed replies, and retries. The shipped CLI has no fixture switch. The suite never opens the sign-in port. The sandbox denies Blood and CLI subprocesses read and write access to your real sign-in directory.
 
-These tests do not open the sign-in port or send requests to Codex.
+For quick checks without OpenSSL, run `blood check`, `blood lint`, and `blood test`. They do not replace the full suite.
+
+**Optional live smoke test (not part of the suite):** Only with the account owner's authorization, run the wrapper-built binary with a new temporary `HOME`. Sign in there, list models, and send one harmless prompt with a small, non-sensitive image you have permission to share. Log out with the same temporary `HOME` and remove it. This sends the image and prompt to Codex and checks real authentication, TLS, and provider acceptance, which the loopback fixture cannot verify.
