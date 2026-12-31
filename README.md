@@ -1,18 +1,18 @@
 # view-image
 
-Ask a Codex model one question about up to four local images. The CLI uses your ChatGPT subscription through [magi-code-blood's Codex client](https://github.com/magimetal/magi-code-blood/tree/main/packages/codex). It does not need an OpenAI API key or the official Codex CLI.
+Ask a Codex model one question about up to four local images. The CLI uses your ChatGPT subscription through [blood-codex](https://github.com/magimetal/blood-codex). It does not need an OpenAI API key or the official Codex CLI.
 
 ## Build
 
-Live requests require Apple silicon macOS, Blood 0.0.27, the Xcode Command Line Tools, and Homebrew OpenSSL. From this directory, with no toolchain override:
+Live requests require Apple silicon macOS, Blood 0.0.29, the Xcode Command Line Tools, and Homebrew OpenSSL. From this directory, with no toolchain override:
 
 ```sh
 unset BLOOD_TOOLCHAIN
-blood --version  # Expect 0.0.27 from the package pin.
+blood --version  # Expect 0.0.29 from the package pin.
 brew install openssl
 blood pkg fetch
 BLOOD_CC="$PWD/scripts/openssl-cc" blood check
-BLOOD_CC="$PWD/scripts/openssl-cc" blood build --frozen -o ./view-image
+BLOOD_CC="$PWD/scripts/openssl-cc" blood build --release --frozen -o ./view-image
 ```
 
 `blood pkg fetch` verifies the locked dependencies. `blood check` records the checked source for the frozen build.
