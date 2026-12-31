@@ -56,7 +56,7 @@ def sandbox_args(home, *other_homes, port=None):
 def build(scratch, lane, sandbox, port=None):
     project = scratch / lane
     project.mkdir()
-    for source in sorted(ROOT.glob("*.blood")) + [ROOT / "package.lock"]:
+    for source in sorted(ROOT.glob("[!.]*.blood")) + [ROOT / "package.lock"]:
         require(not source.is_symlink(), "build inputs must not be symlinks")
         shutil.copyfile(source, project / source.name)
     if port is not None:
