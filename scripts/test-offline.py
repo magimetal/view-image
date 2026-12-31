@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import pwd
 import shutil
 import subprocess
 import sys
@@ -17,8 +18,6 @@ from threading import Thread
 ROOT = Path(__file__).resolve().parent.parent
 LIMIT = 8 * 1024 * 1024
 STATE = ".magi-ai-image-tools"
-SANDBOX = ["/usr/bin/sandbox-exec", "-p"]
-OFFLINE = "(version 1) (allow default) (deny network*)"
 USAGE = (
     b"Usage: view-image login | models | logout\n"
     b"       view-image --model MODEL IMAGE [IMAGE ...] PROMPT\n"
@@ -39,11 +38,27 @@ def require(ok, label):
         raise SystemExit(f"FAIL: {label}")
 
 
-def build(scratch, lane, port=None):
+def sandbox_args(home, *other_homes, port=None):
+    policy = "(version 1) (allow default) (deny network*)"
+    args = ["/usr/bin/sandbox-exec"]
+    # Resolve only the homes, not their protected children. Seatbelt parameters
+    # keep path characters out of the policy source.
+    homes = dict.fromkeys(path.resolve(strict=True) for path in (home, *other_homes))
+    for i, path in enumerate(homes):
+        name = f"AUTH_STATE_{i}"
+        args += ["-D", f"{name}={path / STATE}"]
+        policy += f' (deny file-read* file-write* (subpath (param "{name}")))'
+    if port is not None:
+        policy += f' (allow network-outbound (remote ip "localhost:{port}"))'
+    return [*args, "-p", policy]
+
+
+def build(scratch, lane, sandbox, port=None):
     project = scratch / lane
     project.mkdir()
-    for name in ("main.blood", "image.blood", "view_image_tests.blood", "package.blood", "package.lock"):
-        shutil.copyfile(ROOT / name, project / name)
+    for source in sorted(ROOT.glob("*.blood")) + [ROOT / "package.lock"]:
+        require(not source.is_symlink(), "build inputs must not be symlinks")
+        shutil.copyfile(source, project / source.name)
     if port is not None:
         # Follow Codex's tests/native/main.blood: enable its loopback Client only
         # in a disposable source copy. No alternate CLI logic or runtime switch.
@@ -64,12 +79,16 @@ def build(scratch, lane, port=None):
         env.pop(key, None)
     env["BLOOD_NO_VERDICT_CACHE"] = "1"
     if lane != "stub":
-        env["BLOOD_CC"] = str(ROOT / "scripts/openssl-cc")
+        wrapper = project / "scripts/openssl-cc"
+        wrapper.parent.mkdir()
+        require(not (ROOT / "scripts/openssl-cc").is_symlink(), "compiler wrapper must not be a symlink")
+        shutil.copy2(ROOT / "scripts/openssl-cc", wrapper)
+        env["BLOOD_CC"] = str(wrapper)
         env["VIEW_IMAGE_REQUIRE_OPENSSL"] = "1"
 
     def blood(*args):
         print(f"[{lane}] blood {' '.join(args)}", flush=True)
-        result = subprocess.run([*SANDBOX, OFFLINE, "blood", *args], cwd=project, env=env)
+        result = subprocess.run([*sandbox, "blood", *args], cwd=project, env=env)
         require(result.returncode == 0, f"{lane}: blood {' '.join(args)} (exit {result.returncode})")
 
     blood("pkg", "fetch", "--offline")
@@ -83,13 +102,10 @@ def build(scratch, lane, port=None):
     return project / "view-image"
 
 
-def invoke(binary, home, label, args, status=0, out=b"", err=b"", port=None):
-    policy = OFFLINE
-    if port is not None:
-        policy += f' (allow network-outbound (remote ip "localhost:{port}"))'
+def invoke(sandbox, binary, home, label, args, status=0, out=b"", err=b""):
     try:
         result = subprocess.run(
-            [*SANDBOX, policy, str(binary), *args],
+            [*sandbox, str(binary), *args],
             cwd=home, env={"HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin"},
             stdin=subprocess.DEVNULL, capture_output=True, timeout=25,
         )
@@ -109,13 +125,13 @@ def sign_in(state):
     return auth
 
 
-def local_checks(scratch, shipping, stub, image):
+def local_checks(scratch, sandbox, shipping, stub, image):
     home = scratch / "local-home"
     home.mkdir(mode=0o700)
     state = home / STATE
 
     def cli(label, args, **expected):
-        invoke(shipping, home, label, args, **expected)
+        invoke(sandbox, shipping, home, label, args, **expected)
         print(f"PASS shipping: {label}", flush=True)
 
     for args in ([], ["-h"], ["--help"]):
@@ -164,7 +180,7 @@ def local_checks(scratch, shipping, stub, image):
 
     home = scratch / "stub-home"
     home.mkdir(mode=0o700)
-    invoke(stub, home, "stub login preflight", ["login"], status=1,
+    invoke(sandbox, stub, home, "stub login preflight", ["login"], status=1,
            err=b"Sign-in unavailable. Rebuild with OpenSSL headers and scripts/openssl-cc.\n")
     require(not list(home.iterdir()), "stub login did not create state")
     print("PASS stub: OpenSSL unavailable before sign-in", flush=True)
@@ -205,9 +221,17 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = submit
 
 
+class FixtureServer(HTTPServer):
+    failed = False
+
+    def handle_error(self, _request, _client_address):
+        self.failed = True
+        print("HTTP fixture: unexpected server error", file=sys.stderr, flush=True)
+
+
 @contextmanager
 def fixture():
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+    with FixtureServer(("127.0.0.1", 0), Handler) as server:
         server.requests, server.replies = [], deque()
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -216,6 +240,7 @@ def fixture():
         finally:
             server.shutdown()
             thread.join()
+        require(not server.failed, "HTTP fixture failed")
 
 
 def json_reply(value, status=200):
@@ -246,7 +271,7 @@ def wire(request, images, label):
             f"{label}: prompt and original image bytes in order")
 
 
-def provider_checks(scratch, binary, server, images, oversized):
+def provider_checks(scratch, sandbox, binary, server, images, oversized):
     home = scratch / "fixture-home"
     home.mkdir(mode=0o700)
     state = home / STATE
@@ -256,7 +281,7 @@ def provider_checks(scratch, binary, server, images, oversized):
     def call(label, args, replies=(), *, sent=None, status=0, out=b"", err=b""):
         server.requests.clear()
         server.replies = deque(replies)
-        invoke(binary, home, label, args, status, out, err, port=server.server_port)
+        invoke(sandbox, binary, home, label, args, status, out, err)
         requests = server.requests
         require(len(requests) == len(replies), f"{label}: got {len(requests)} submissions, expected {len(replies)}")
         for method, path, headers, body in requests:
@@ -319,6 +344,9 @@ def provider_checks(scratch, binary, server, images, oversized):
 
 def main():
     require(sys.platform == "darwin", "the built CLI suite needs macOS and the OpenSSL wrapper")
+    # Capture both homes before setting disposable HOME for CLI subprocesses.
+    homes = (Path.home(), Path(pwd.getpwuid(os.getuid()).pw_dir))
+    offline = sandbox_args(*homes)
     with tempfile.TemporaryDirectory(prefix="view-image-offline-") as temp:
         scratch = Path(temp).resolve()
         png, jpeg, webp, gif, oversized = [scratch / name for name in
@@ -330,13 +358,14 @@ def main():
             with path.open("wb") as file:
                 file.write(b"\xff\xd8\xff")
                 file.truncate(size)
-        shipping = build(scratch, "shipping")
-        stub = build(scratch, "stub")
-        local_checks(scratch, shipping, stub, png)
+        shipping = build(scratch, "shipping", offline)
+        stub = build(scratch, "stub", offline)
+        local_checks(scratch, offline, shipping, stub, png)
         with fixture() as server:
-            driver = build(scratch, "fixture", server.server_port)
-            provider_checks(scratch, driver, server, [(png, "image/png"), (jpeg, "image/jpeg"),
-                                                      (webp, "image/webp"), (gif, "image/gif")], oversized)
+            driver = build(scratch, "fixture", offline, server.server_port)
+            loopback = sandbox_args(*homes, port=server.server_port)
+            images = [(png, "image/png"), (jpeg, "image/jpeg"), (webp, "image/webp"), (gif, "image/gif")]
+            provider_checks(scratch, loopback, driver, server, images, oversized)
     print("PASS: all offline checks", flush=True)
 
 
