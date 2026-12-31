@@ -87,7 +87,7 @@ test "GIF requests reject a second frame with or without looping" {
         for looping in [false, true] {
             let extension: [u8] = if looping { GIF_LOOP } else { b"" }
             let message = gif_request_error(gif_fixture(b"GIF89a", extension, tail.view_of()))?
-            assert message.starts_with("Unsupported format for image 1.")
+            assert message == "Unsupported format for image 1. Use PNG, JPEG, WebP, or a non-animated GIF."
         }
     }
 }
@@ -104,8 +104,17 @@ test "GIF requests reject missing frames and truncated streams" {
         let invalid = [screen.slice(0, 6), no_frame, screen.slice(0, screen.len() - 4), missing_trailer, no_pixels]
         for bytes in invalid {
             let message = gif_request_error(bytes)?
-            assert message.starts_with("Unsupported format for image 1.")
+            assert message == "Could not decode GIF image 1."
         }
+    }
+}
+
+test "GIF requests reject a first frame outside the logical screen" {
+    provide { std.sys.MemFs } {
+        let bytes = gif_fixture(b"GIF89a", b"", b";")
+        // Place the 1x1 frame at x=1 on a 1x1 canvas.
+        bytes[6 + GIF_SCREEN.len() + 1] = 1
+        assert gif_request_error(bytes)? == "Could not decode GIF image 1."
     }
 }
 
@@ -128,10 +137,15 @@ test "GIF requests enforce the logical screen pixel limit" {
 test "GIF requests enforce the decoder chunk limit" {
     provide { std.sys.MemFs } {
         let extensions = std.bytes.Bytes.new()
-        // Three counted blocks per comment (introducer, sub-block, terminator).
-        for _ in 0..21_845 { extensions.push_bytes(GIF_COMMENT) }
+        // 21,844 three-chunk comments, a two-chunk empty comment, the frame, and the trailer.
+        for _ in 0..21_844 { extensions.push_bytes(GIF_COMMENT) }
+        extensions.push_bytes(b"\x21\xfe\x00")
+        std.sys.Fs.write("/gif", gif_fixture(b"GIF89a", extensions.view_of(), b";"))?
+        assert (try image_item("Read", ["/gif"])).is_ok()
+
+        extensions.push_bytes(b"\x21\xfe\x00")
         let message = gif_request_error(gif_fixture(b"GIF89a", extensions.view_of(), b";"))?
-        assert message.starts_with("Unsupported format for image 1.")
+        assert message == "Could not decode GIF image 1."
     }
 }
 

@@ -38,6 +38,9 @@ priv fn image_item(prompt: str, paths: [str]) -> codex.Item needs { std.sys.Fs }
         if eligible is .Err(.PixelLimit { .. }) {
             fail Error.Local { message: "GIF image $number exceeds the 8,294,400-pixel limit." }
         }
+        if eligible is .Err(_) {
+            fail Error.Local { message: "Could not decode GIF image $number." }
+        }
         let .Ok(.Some(mime)) = eligible else {
             fail Error.Local { message: "Unsupported format for image $number. Use PNG, JPEG, WebP, or a non-animated GIF." }
         }
