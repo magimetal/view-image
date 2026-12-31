@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import pwd
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -57,29 +58,33 @@ def sandbox_args(home, *other_homes, port=None):
     return [*args, "-p", policy]
 
 
-def build(scratch, lane, sandbox, port=None):
+def build(scratch, lane, sandbox, fixture_url=None, *, tls=False):
     project = scratch / lane
     project.mkdir()
     for source in sorted(ROOT.glob("[!.]*.blood")) + [ROOT / "package.lock"]:
         require(not source.is_symlink(), "build inputs must not be symlinks")
         shutil.copyfile(source, project / source.name)
-    if port is not None:
-        # Follow Codex's tests/native/main.blood: enable its loopback Client only
-        # in a disposable source copy. No alternate CLI logic or runtime switch.
+    if fixture_url is not None:
+        # Enable blood-codex's loopback Client only in a disposable source copy.
+        # No alternate CLI logic or runtime switch.
         main = project / "main.blood"
         source = main.read_text(encoding="utf-8")
         store = 'store: std.path.join(dir, "auth.json")'
         original = f"codex.Client {{ {store} }}"
         require(source.count(original) == 1, "fixture client source anchor")
-        url = f"http://127.0.0.1:{port}"
         client = (
-            f'codex.Client {{ {store}, responses_url: "{url}/reply", models_url: "{url}/models",'
-            f' token_url: "{url}/token", allow_loopback: true }}'
+            f'codex.Client {{ {store}, responses_url: "{fixture_url}/reply", models_url: "{fixture_url}/models",'
+            f' token_url: "{fixture_url}/token", allow_loopback: true }}'
         )
-        main.write_text(source.replace(original, client), encoding="utf-8")
+        source = source.replace(original, client)
+        if tls:
+            original = "codex.Verified(codex.SYSTEM_CA)"
+            require(source.count(original) == 1, "fixture TLS provider source anchor")
+            source = source.replace(original, 'codex.Verified("fixture-ca.pem")')
+        main.write_text(source, encoding="utf-8")
 
     env = os.environ.copy()
-    for key in ("BLOOD_TOOLCHAIN", "BLOOD_CC", "VIEW_IMAGE_REQUIRE_OPENSSL"):
+    for key in ("BLOOD_CC", "VIEW_IMAGE_REQUIRE_OPENSSL"):
         env.pop(key, None)
     env["BLOOD_NO_VERDICT_CACHE"] = "1"
     if lane != "stub":
@@ -100,9 +105,10 @@ def build(scratch, lane, sandbox, port=None):
     if lane == "shipping":
         blood("lint")
         blood("test", "-k", "OpenSSL readiness")
-        blood("test")
+        blood("test", "--dev")
+        blood("test", "--dev", "--guard")
         blood("test", "--release", "--guard")
-    blood("build", "--frozen", "-o", "view-image")
+    blood("build", "--release", "--frozen", "-o", "view-image")
     return project / "view-image"
 
 
@@ -227,6 +233,18 @@ class Handler(BaseHTTPRequestHandler):
 
 class FixtureServer(HTTPServer):
     failed = False
+    tls = None
+
+    def get_request(self):
+        conn, addr = super().get_request()
+        if self.tls is not None:
+            conn.settimeout(5)
+            try:
+                conn = self.tls.wrap_socket(conn, server_side=True)
+            except OSError:
+                conn.close()
+                raise
+        return conn, addr
 
     def handle_error(self, _request, _client_address):
         self.failed = True
@@ -234,8 +252,9 @@ class FixtureServer(HTTPServer):
 
 
 @contextmanager
-def fixture():
+def fixture(tls=None):
     with FixtureServer(("127.0.0.1", 0), Handler) as server:
+        server.tls = tls
         server.requests, server.replies = [], deque()
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -314,6 +333,7 @@ def provider_checks(scratch, sandbox, binary, server, images, oversized):
     completed = stream(output("Completed answer.\n"), COMPLETE)
     ask("one image, keep final newline", images[:1], [completed], out=b"Completed answer.\n")
     ask("four images, including GIF89a and exactly 8 MiB", images, [completed], out=b"Completed answer.\n")
+    ask("four images at 8 MiB each", [images[1]] * 4, [completed], out=b"Completed answer.\n")
     still = scratch / "still87.gif"
     still.write_bytes(b"GIF87a" + GIF_SCREEN + GIF_FRAME + b";")
     ask("single-frame GIF87a", [(still, "image/gif")], [completed], out=b"Completed answer.\n")
@@ -357,6 +377,44 @@ def provider_checks(scratch, sandbox, binary, server, images, oversized):
         status=1, err=b"Account usage limit reached. Check subscription.\n")
 
 
+def tls_checks(scratch, offline, homes, image):
+    cert, key = scratch / "fixture-cert.pem", scratch / "fixture-key.pem"
+    result = subprocess.run(
+        [*offline, "/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+         "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+         "-keyout", key, "-out", cert],
+        capture_output=True,
+    )
+    require(result.returncode == 0, "generate disposable localhost certificate")
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+
+    home = scratch / "tls-home"
+    home.mkdir(mode=0o700)
+    state = home / STATE
+    state.mkdir(mode=0o700)
+    sign_in(state)
+    roots = home / "fixture-ca.pem"
+    shutil.copyfile(cert, roots)
+    args = ["--model", "vision", image, PROMPT]
+    with fixture(tls) as server:
+        port = server.server_port
+        binary = build(scratch, "tls-fixture", offline, f"https://localhost:{port}", tls=True)
+        loopback = sandbox_args(*homes, port=port)
+        server.replies.append(stream(output("Verified answer."), COMPLETE))
+        invoke(loopback, binary, home, "verified localhost TLS", args, out=b"Verified answer.\n")
+        require(len(server.requests) == 1, "verified TLS: one request")
+        require(server.requests[0][:2] == ("POST", "/reply"), "verified TLS: method and path")
+        wire(server.requests[0], [(image, "image/png")], "verified TLS")
+
+        shutil.copyfile("/etc/ssl/cert.pem", roots)
+        server.requests.clear()
+        invoke(loopback, binary, home, "untrusted localhost TLS", args, status=1,
+               err=b"TLS verification failed. Check system roots and network.\n")
+        require(not server.requests, "untrusted TLS: no HTTP submissions")
+    print("PASS fixture: verified TLS and refusal before sending to an untrusted peer", flush=True)
+
+
 def main():
     require(sys.platform == "darwin", "the built CLI suite needs macOS and the OpenSSL wrapper")
     # Capture both homes before setting disposable HOME for CLI subprocesses.
@@ -377,10 +435,11 @@ def main():
         stub = build(scratch, "stub", offline)
         local_checks(scratch, offline, shipping, stub, png)
         with fixture() as server:
-            driver = build(scratch, "fixture", offline, server.server_port)
+            driver = build(scratch, "fixture", offline, f"http://127.0.0.1:{server.server_port}")
             loopback = sandbox_args(*homes, port=server.server_port)
             images = [(png, "image/png"), (jpeg, "image/jpeg"), (webp, "image/webp"), (gif, "image/gif")]
             provider_checks(scratch, loopback, driver, server, images, oversized)
+        tls_checks(scratch, offline, homes, png)
     print("PASS: all offline checks", flush=True)
 
 
