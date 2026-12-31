@@ -106,6 +106,7 @@ test "image loading rejects oversized files, directories and unknown headers" {
 }
 
 test "image loading accepts exactly 8 MiB" {
+    assert MAX_IMAGE_BYTES == 8_388_608u64
     provide { std.sys.MemFs } {
         let bytes = Vec.filled(MAX_IMAGE_BYTES, 0u8)
         bytes[0] = 255u8
