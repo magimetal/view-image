@@ -33,11 +33,19 @@ test "two to four ordered paths precede one prompt" {
 test "image type comes from bytes, not the filename" {
     assert mime_type([137u8, 80, 78, 71, 13, 10, 26, 10]) == .Some("image/png")
     assert mime_type([255u8, 216, 255]) == .Some("image/jpeg")
+    assert mime_type(std.bytes.of_str("GIF87a").view_of()) == .Some("image/gif")
     assert mime_type(std.bytes.of_str("GIF89a").view_of()) == .Some("image/gif")
     assert mime_type(std.bytes.of_str("RIFFabcdWEBP").view_of()) == .Some("image/webp")
-    assert mime_type(std.bytes.of_str("RIFFabcdWAVE").view_of()).is_none()
     assert mime_type(std.bytes.of_str("GIF89").view_of()).is_none()
     assert mime_type(std.bytes.of_str("").view_of()).is_none()
+}
+
+test "sniffed formats outside the image allowlist are rejected" {
+    assert mime_type(b"BM").is_none()
+    assert mime_type(b"\x00\x00\x01\x00").is_none()
+    assert mime_type(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>").is_none()
+    assert mime_type(b"\x00\x00\x00\x14ftypavif\x00\x00\x00\x00avif").is_none()
+    assert mime_type(b"RIFFabcdWAVE").is_none()
 }
 
 test "image and escaped prompt reach the same user message in the Codex wire body" {
@@ -94,6 +102,28 @@ test "image loading rejects oversized files, directories and unknown headers" {
             let .Err(.Local { message }) = try image_item("compare", ["/first", path.clone()]) else { assert false; return }
             assert message.contains("image 2")
         }
+    }
+}
+
+test "image loading accepts exactly 8 MiB" {
+    assert MAX_IMAGE_BYTES == 8_388_608u64
+    provide { std.sys.MemFs } {
+        let bytes = Vec.filled(MAX_IMAGE_BYTES, 0u8)
+        bytes[0] = 255u8
+        bytes[1] = 216u8
+        bytes[2] = 255u8
+        std.sys.Fs.write("/limit", bytes)?
+        let item = image_item("Read the image", ["/limit"])?
+        let .Raw { json } = item else { assert false; return }
+        assert json.contains("data:image/jpeg;base64,/9j/")
+    }
+}
+
+test "OpenSSL readiness checks local configuration without signing in" {
+    provide { std.sys.Host, codex.Secure } {
+        let ready = codex.live_ready()
+        if std.sys.Env.var("VIEW_IMAGE_REQUIRE_OPENSSL") == .Some("1") { assert ready }
+        assert codex.live_notice().is_empty() == ready
     }
 }
 
