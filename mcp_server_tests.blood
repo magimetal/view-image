@@ -1,0 +1,28 @@
+namespace view_image
+
+test "MCP Pair discovers the disclosed tool and validates an ordered call" {
+    let config = mcp.client.Client.Config.new("view-image test", "0.1")
+    let client = mcp.client.Client.new(move config)?
+    let pair = mcp.testing.Pair.new(move client, mcp_session()?)
+    let _ = pair.client.start()?
+    let _ = pair.pump()
+    assert pair.client.protocol_version() == .Some("2026-07-28")
+    let _ = pair.client.list_tools_page()?
+    let listed = pair.pump()
+    assert listed.client_events.len() == 1
+    let .Response { response: .Tools { page }, .. } = listed.client_events[0] else { assert false; return }
+    assert page.tools.len() == 1 && page.tools[0].name == MCP_TOOL
+    assert page.tools[0].description == .Some(MCP_DESCRIPTION.clone())
+    let args = mcp.JsonObject.parse(r#"{"model":"vision","question":"Compare","image_ids":["image_2","image_1"]}"#)?
+    let _ = pair.client.call_tool(MCP_TOOL, .Some(args))?
+    let events = pair.pump_client_to_server()
+    assert events.len() == 1
+    let .CallTool { call } = events[0] else { assert false; return }
+    let images = ["data:image/png;base64,AAAA", "data:image/jpeg;base64,BBBB"]
+    let .Some((model, item)) = tool_message(call, images) else { assert false; return }
+    assert model == "vision"
+    assert item.wire().contains(r#"BBBB"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"#)
+    assert pair.server.reply_tool(call.id, mcp.Tool.Result.text("Synthetic answer")) is .Queued
+    let results = pair.pump_server_to_client()
+    assert results.len() == 1 && results[0] is .Response { response: .CallTool { outcome: .Complete }, .. }
+}

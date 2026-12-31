@@ -1,0 +1,241 @@
+namespace view_image
+
+priv const MCP_TOOL: str = "ask_codex_about_images"
+priv const MCP_TITLE: str = "Send prompt and image bytes to Codex (separate sign-in and account quota)"
+priv const MCP_DESCRIPTION: str = "Sends your prompt and the approved image bytes to Codex using view-image's separate local sign-in. Uses that account's quota. Returns text only. Use only with the user's approval for this prompt and these images."
+priv const MCP_USAGE: str = "Usage: view-image mcp [--approve-codex-upload FILE ...]
+Approves up to four absolute file paths for this session. IDs are image_1 through image_4 in file order.
+$MCP_DESCRIPTION"
+priv const IMAGE_IDS: [str; 4] = ["image_1", "image_2", "image_3", "image_4"]
+priv const MAX_MODEL_BYTES: u64 = 128
+priv const MAX_QUESTION_BYTES: u64 = 4096
+priv const MAX_ANSWER_BYTES: u64 = 8192
+priv const MAX_FRAME_BYTES: u64 = 65_536
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ImageArgs {
+    model: str
+    question: str
+    image_ids: Vec<str>
+}
+
+priv fn mcp_session() -> mcp.Session fails { mcp.Error } {
+    let schema = mcp.Schema.parse(r#"{"type":"object","additionalProperties":false,"required":["model","question","image_ids"],"properties":{"model":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*$"},"question":{"type":"string","minLength":1,"maxLength":4096,"description":"Nonblank, at most 4096 UTF-8 bytes"},"image_ids":{"type":"array","minItems":1,"maxItems":4,"items":{"enum":["image_1","image_2","image_3","image_4"]},"description":"Approved IDs in the order Codex should see them. No paths or URLs."}}}"#)?
+    let tool = mcp.Tool.new(MCP_TOOL.clone(), MCP_DESCRIPTION.clone(), move schema).with_title(MCP_TITLE.clone()).with_annotations(mcp.Tool.Annotations {
+        read_only_hint: .Some(false), destructive_hint: .Some(false), idempotent_hint: .Some(false), open_world_hint: .Some(true)
+    })
+    let config = mcp.Session.Config.new("view-image", "0.1.0")
+    config.instructions = .Some(MCP_DESCRIPTION.clone())
+    config.max_message_bytes = MAX_FRAME_BYTES
+    config.max_in_flight = 2
+    mcp.Session.new(move config, mcp.Catalog.new(tools: [tool])?)?
+}
+
+// Resolve only against snapshots from startup. Never pass a caller string to the filesystem.
+priv fn tool_message(call: mcp.Tool.Call, images: [str]) -> Option<(str, codex.Item)> {
+    let .Ok(args) = try call.decode<ImageArgs>() else { return .None }
+    if call.input.is_some() || !model_id(args.model) || args.model.len() > MAX_MODEL_BYTES ||
+       args.question.trim_view().is_empty() || args.question.len() > MAX_QUESTION_BYTES ||
+       args.image_ids.is_empty() || args.image_ids.len() > MAX_IMAGES { return .None }
+    let selected: Vec<u64> = []
+    for id in args.image_ids {
+        let index = 0u64
+        while index < images.len() && id != IMAGE_IDS[index] { index += 1 }
+        if index == images.len() { return .None }
+        selected.push(index)
+    }
+    let json = message_start(args.question)
+    for index in selected { message_image(mut json, images[index]) }
+    .Some((args.model.clone(), message_finish(move json)))
+}
+
+priv fn tool_answer(path: str, request: codex.Request, cancel: std.tasks.CancelToken) -> mcp.Tool.Result needs { codex.Web, std.sys.Fs } {
+    let answer = try ask(codex_client(path), request, cancel)
+    let text = match move answer {
+        .Ok(text) => text
+        .Err(.SignedOut | .Refused { status: 401, .. }) => return mcp.Tool.Result.error("Not signed in. Run view-image login.")
+        .Err(.Reauthenticate | .Storage { stage: .Invalid }) => return mcp.Tool.Result.error("Sign-in must be renewed. Run view-image login.")
+        .Err(.Unavailable) => return mcp.Tool.Result.error("Codex transport is unavailable. Check the OpenSSL build.")
+        .Err(_) => return mcp.Tool.Result.error("Codex request failed.")
+    }
+    if text.len() > MAX_ANSWER_BYTES { return mcp.Tool.Result.error("Codex answer exceeds the MCP text limit.") }
+    if text.trim_view().is_empty() { return mcp.Tool.Result.error("Codex returned no text.") }
+    mcp.Tool.Result.text(text.clone())
+}
+
+// Feed raw chunks into Runner's bounded Inbox. Poll in the application so we can join the reader
+// even if the host closes only stdout. Runner owns framing, JSON-RPC and all stdout writes.
+priv fn read_mcp(sink: std.sync.Sink<mcp.stdio.Input>, stop: std.tasks.CancelSource) needs { std.sys.Stdio, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register(mut poller, 1, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable).with(.Edge))?
+    let events: Vec<std.sys.PollEvent> = []
+    while !stop.is_cancelled() {
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(50_000_000))?
+        if (events.any { e => e.token.raw == 1 && (e.hangup || e.error) }) {
+            stop.cancel()
+            return
+        }
+        if (events.any { e => e.token.raw == 0 }) {
+            let bytes = std.bytes.Bytes.new()
+            let n = std.sys.Stdio.read_in_max(mut bytes, 4096)?
+            if n == 0 { return }
+            if sink.send(.Chunk { bytes: bytes.into_vec() }) is .Err(_) { return }
+        }
+    }
+}
+
+priv linear struct Job {
+    dir: str
+    request: codex.Request
+    cancel: std.tasks.CancelSource
+}
+
+priv fn discard_job(move job: Job) {
+    let Job { cancel, .. } = move job
+    std.tasks.CancelSource.close(move cancel)
+}
+
+priv fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<mcp.Tool.Result>, wake: mcp.stdio.Waker) needs { codex.Web, std.sys.Fs } {
+    while (try jobs.recv()) is .Ok(job) {
+        let Job { dir, request, cancel } = move job
+        defer std.tasks.CancelSource.close(move cancel)
+        // Always publish completion, even if cancellation won before dequeue.
+        let result = if cancel.is_cancelled() { mcp.Tool.Result.error("Codex request cancelled.") } else { tool_answer(dir, request, cancel.token()) }
+        let _ = done.try_send(move result)
+        wake.wake()
+    }
+}
+
+// Until this job completes, keep draining stdio. Do not reuse the provider slot early on cancel.
+priv fn await_call(mut runner: mcp.stdio.Runner, mut session: mcp.Session, inbox: mcp.stdio.Inbox,
+    stop: std.tasks.CancelSource, id: mcp.CallId, cancel: std.tasks.CancelSource,
+    done: std.sync.Channel<mcp.Tool.Result>) -> bool needs { std.sys.Stdio } fails { mcp.stdio.Error } {
+    while !stop.is_cancelled() {
+        let step = runner.next_from(mut session, inbox)?
+        if stop.is_cancelled() { return false }
+        match move step {
+            .Stopped { .. } | .Cancelled => return false
+            .Woken => {
+                if done.try_recv() is .Ok(result) {
+                    let _ = session.reply_tool(id, move result)
+                    return true
+                }
+            }
+            .Event { event } => match move event {
+                .Cancelled { call: .Some(target), .. } if target == id => cancel.cancel()
+                .CallTool { call } => {
+                    let _ = session.reply_tool(call.id, mcp.Tool.Result.error("Only one Codex call may run at a time."))
+                }
+                _ => ()
+            }
+        }
+    }
+    false
+}
+
+priv fn serve_mcp(mut session: mcp.Session, inbox: mcp.stdio.Inbox, stop: std.tasks.CancelSource,
+    images: [str], jobs: std.sync.Channel<Job>, done: std.sync.Channel<mcp.Tool.Result>) needs { Runtime } fails { mcp.stdio.Error } {
+    let runner = mcp.stdio.Runner.new()
+    while !stop.is_cancelled() {
+        let step = runner.next_from(mut session, inbox)?
+        if stop.is_cancelled() { return }
+        match move step {
+            .Stopped { .. } | .Cancelled => return
+            .Event { event: .CallTool { call } } => {
+                if !(runner.stop_reason() is .Running) { return }
+                let .Some((model, message)) = tool_message(call, images) else {
+                    let _ = session.reply_tool(call.id, mcp.Tool.Result.error("Expected a model, nonblank question and one to four approved image IDs."))
+                    continue
+                }
+                let .Ok(dir) = try state_dir(false) else {
+                    let _ = session.reply_tool(call.id, mcp.Tool.Result.error("Sign-in directory is unsafe or inaccessible. Check it before running view-image login."))
+                    continue
+                }
+                let .Some(dir) = dir else {
+                    let _ = session.reply_tool(call.id, mcp.Tool.Result.error("Not signed in. Run view-image login."))
+                    continue
+                }
+                let .Ok(request) = try image_request(model, move message) else {
+                    let _ = session.reply_tool(call.id, mcp.Tool.Result.error("Could not prepare the Codex request."))
+                    continue
+                }
+                let cancel = std.tasks.CancelSource.new()
+                defer {
+                    cancel.cancel()
+                    std.tasks.CancelSource.close(move cancel)
+                }
+                let submitted = jobs.try_send(Job { dir, request, cancel: cancel.share() })
+                if move submitted is .Err(.Full { item } | .Closed { item }) {
+                    discard_job(move item)
+                    let _ = session.reply_tool(call.id, mcp.Tool.Result.error("Could not queue the Codex request."))
+                    continue
+                }
+                if !await_call(mut runner, mut session, inbox, stop, call.id, cancel, done)? { return }
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn run_mcp(images: [str]) needs { Runtime } fails { mcp.Error, mcp.stdio.Error } {
+    let session = mcp_session()?
+    let inbox = mcp.stdio.Inbox.new()?
+    defer mcp.stdio.Inbox.release(move inbox)
+    let stop = std.tasks.CancelSource.new()
+    defer std.tasks.CancelSource.close(move stop)
+    let sink = inbox.sink()
+    defer std.sync.Sink.release(move sink)
+    let wake = inbox.waker()
+    defer mcp.stdio.Waker.release(move wake)
+    let jobs = std.sync.Channel.new<Job>(2)
+    defer std.sync.Channel.close_drain(move jobs, discard_job)
+    let done = std.sync.Channel.new<mcp.Tool.Result>(2)
+    defer std.sync.Channel.release(move done)
+    scope {
+        let reader = fork {
+            read_mcp(sink, stop) catch {
+                std.sys.IoError { .. } => {
+                    let _ = sink.send(.Error { error: mcp.stdio.Error { kind: .Io, message: "MCP input failed." } })
+                }
+            }
+            if stop.is_cancelled() { wake.wake() }
+            else { let _ = sink.send(.Eof) }
+        }
+        let provider = fork { work(jobs, done, wake) }
+        defer {
+            stop.cancel()
+            inbox.close()
+            jobs.close()
+            std.tasks.Task.join_ok(move reader)
+            std.tasks.Task.join_ok(move provider)
+        }
+        serve_mcp(mut session, inbox, stop, images, jobs, done)?
+    }
+}
+
+priv fn mcp_main(args: [str]) -> u8 needs { Runtime } {
+    if args.len() == 1 && args[0] == "--help" {
+        std.sys.Stdio.eprintln(MCP_USAGE)
+        return 0
+    }
+    if !args.is_empty() && (args.len() < 2 || args.len() > MAX_IMAGES + 1 || args[0] != "--approve-codex-upload") {
+        std.sys.Stdio.eprintln(MCP_USAGE)
+        return 2
+    }
+    let images: Vec<str> = []
+    for i in 1..args.len() {
+        if !args[i].starts_with("/") {
+            std.sys.Stdio.eprintln("MCP approvals require absolute local file paths.")
+            return 2
+        }
+        let url = load_image(args[i], i) catch { Error.Local { message } => { std.sys.Stdio.eprintln(message); return 1 } }
+        images.push(move url)
+    }
+    run_mcp(images.view_of()) catch {
+        mcp.Error { .. } | mcp.stdio.Error { .. } => { std.sys.Stdio.eprintln("MCP session failed."); return 1 }
+    }
+    0
+}

@@ -51,6 +51,30 @@ A successful image request prints only the completed answer to stdout. Errors go
 
 The prompt and image bytes are sent to Codex. The CLI does not save them or the reply. It keeps sign-in state in `~/.magi-ai-image-tools/`, separate from other Codex tools. Use a trusted local home directory and keep this directory private (mode 0700). `logout` removes this CLI's local sign-in.
 
+## Experimental MCP server
+
+This is an opt-in prototype for local, text-only MCP hosts. The tool ID is `ask_codex_about_images`. Its display title is **Send prompt and image bytes to Codex (separate sign-in and account quota)**. Each call sends the prompt and approved image bytes to Codex using view-image's separate local sign-in. It uses that account's quota. The host also sees the prompt and answer.
+
+Configure the host to start the built binary over stdio. For example, set the command and arguments to:
+
+```text
+/absolute/path/to/view-image mcp --approve-codex-upload "/absolute/path/to/before.png" "/absolute/path/to/after.png"
+```
+
+Supply absolute paths to one to four approved files. Use only files from a location you trust at startup. The server loads and validates them once before discovery. It keeps snapshots in memory until exit, so replacing a file after startup does not change what a call sends. The first file is `image_1`, the second is `image_2`, and so on. No path or bytes appear in the MCP catalog. Restart the server when the approvals need to change. With no approved files, the host can list the tool but cannot use it.
+
+Keep per-call approval enabled in your host. Before approving the call, check the question and match the requested IDs against the startup list. Do not enable this tool in a host that runs it automatically without your consent. Tool annotations and descriptions inform the host but do not enforce its approval policy. A host with its own vision may not need this tool.
+
+Discovery works without signing in or using a network connection. Actual calls need the OpenSSL build and the CLI's private sign-in store. Run `view-image login` or `view-image logout` outside the host. There are no MCP sign-in tools or caller-supplied credentials, URLs, or trust options.
+
+Send a model ID (up to 128 bytes), a nonblank question (up to 4,096 UTF-8 bytes), and an ordered array of one to four approved IDs. For example:
+
+```json
+{"model":"MODEL_ID","question":"What changed?","image_ids":["image_1","image_2"]}
+```
+
+The server handles one Codex call at a time and accepts JSON-RPC lines up to 64 KiB. It returns completed text only, or a short error if the answer is empty or over 8 KiB. Cancellation stops local waiting but cannot undo a submission or guarantee that Codex did not use quota. The host must read the server's stdout pipe to make progress. No HTTP MCP transport, downstream tools, or MCP image results are provided.
+
 ## Agent skill
 
 See [`skills/view-image/SKILL.md`](skills/view-image/SKILL.md) for agent instructions on inspecting images with the CLI.
@@ -66,6 +90,8 @@ python3 scripts/test-offline.py
 Use Python 3 and the [build prerequisites](#build). Run `blood pkg fetch` once if you need to populate the locked dependency cache. The suite checks that cache offline.
 
 The suite builds the unmodified CLI with the OpenSSL wrapper and checks OpenSSL and the system CA file without signing in. It also checks that a stub build refuses to sign in. Both CLIs run with disposable homes and no network access. A separate build in a temporary source copy may connect only to the loopback HTTP fixture. It uses synthetic credentials to check model filtering, image bytes and order, the size limit, streamed replies, and retries. The shipped CLI has no fixture switch. The suite never opens the sign-in port. The sandbox denies Blood and CLI subprocesses read and write access to your real sign-in directory.
+
+The suite also drives the MCP binary over real pipes using all three protocol versions supported by its Blood dependency. It checks discovery, ordered snapshots, validation, redaction, size limits, cancellation, EOF, and a closed stdout pipe. The same loopback fixture handles MCP provider calls.
 
 For quick checks without OpenSSL, run `blood check`, `blood lint`, and `blood test`. They do not replace the full suite.
 

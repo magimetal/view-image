@@ -27,7 +27,7 @@ priv fn command(args: [str]) -> Option<Command> {
         }
     }
     // Two model arguments, one to four paths, then the single prompt.
-    if args.len() < 4 || args.len() > 7 || args[0] != "--model" || !model_id(args[1]) { return .None }
+    if args.len() < 4 || args.len() > 3 + MAX_IMAGES || args[0] != "--model" || !model_id(args[1]) { return .None }
     let last = args.len() - 1
     if args[last].trim_view().is_empty() { return .None }
     let paths: Vec<str> = []
@@ -62,6 +62,24 @@ priv fn provider_error(e: codex.Failure) -> str {
     }
 }
 
+priv fn codex_client(dir: str) -> codex.Client {
+    codex.Client { store: std.path.join(dir, "auth.json") }
+}
+
+priv fn image_request(model: str, move message: codex.Item) -> codex.Request needs { std.sys.Random } fails { Error } {
+    let .Ok(random) = try std.sys.Random.bytes(16) else { fail Error.Local { message: "Could not create a request ID." } }
+    codex.Request {
+        model: model.clone()
+        instructions: "Answer the user's question about the supplied images in order. Be specific and only use visible evidence. If something is unclear, say so."
+        thread: std.enc.base64_str(random.view_of(), .UrlNoPad)
+        items: [message]
+    }
+}
+
+priv fn ask(client: codex.Client, request: codex.Request, cancel: std.tasks.CancelToken) -> str needs { codex.Web, std.sys.Fs } fails { codex.Failure } {
+    answer_text(client.respond(request, cancel, { (_update: codex.Update) -> () => () })?)
+}
+
 bundle Runtime = { codex.Web, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random }
 
 priv fn run(cmd: Command) needs { Runtime } fails { Error, std.sys.IoError } {
@@ -80,7 +98,7 @@ priv fn run(cmd: Command) needs { Runtime } fails { Error, std.sys.IoError } {
         }
         fail Error.Local { message: "Not signed in. Run view-image login." }
     }
-    let client = codex.Client { store: std.path.join(dir, "auth.json") }
+    let client = codex_client(dir)
     if cmd is .Logout {
         client.sign_out() catch { e => fail Error.Local { message: provider_error(e) } }
         std.sys.Stdio.eprintln("Signed out.")
@@ -107,15 +125,8 @@ priv fn run(cmd: Command) needs { Runtime } fails { Error, std.sys.IoError } {
         }
         .Ask { model, paths, prompt } => {
             let message = image_item(prompt, paths)?
-            let .Ok(random) = try std.sys.Random.bytes(16) else { fail Error.Local { message: "Could not create a request ID." } }
-            let request = codex.Request {
-                model: model.clone()
-                instructions: "Answer the user's question about the supplied images in order. Be specific and only use visible evidence. If something is unclear, say so."
-                thread: std.enc.base64_str(random.view_of(), .UrlNoPad)
-                items: [message]
-            }
-            let answer = client.respond(request, cancel, { (_update: codex.Update) -> () => () }) catch { e => fail Error.Local { message: provider_error(e) } }
-            let text = answer_text(answer)
+            let request = image_request(model, move message)?
+            let text = ask(client, request, cancel) catch { e => fail Error.Local { message: provider_error(e) } }
             if text.trim_view().is_empty() { fail Error.Local { message: "Codex returned no text." } }
             if !text.ends_with("\n") { text.push("\n") }
             std.sys.Stdio.write_out(text)?
@@ -127,6 +138,7 @@ priv fn run(cmd: Command) needs { Runtime } fails { Error, std.sys.IoError } {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, codex.Secure, codex.Verified(codex.SYSTEM_CA) } {
         let args = std.os.args()
+        if args.len() > 0 && args[0] == "mcp" { return mcp_main(args[1..args.len()]) }
         let .Some(cmd) = command(args.view_of()) else {
             std.sys.Stdio.eprintln("Invalid arguments.\n$USAGE")
             return 2

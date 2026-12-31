@@ -1,5 +1,6 @@
 namespace view_image
 
+priv const MAX_IMAGES: u64 = 4
 priv const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024
 priv const MAX_GIF_PIXELS: u64 = 8_294_400
 priv const MAX_GIF_CHUNKS: u64 = 65_536
@@ -24,32 +25,46 @@ priv fn eligible_mime_type(bytes: [u8]) -> Option<str> fails { image.Error } {
     mime
 }
 
-// Build one user message. Only the prompt needs escaping: the media types are
-// fixed and standard base64 contains no JSON quotes or backslashes.
-priv fn image_item(prompt: str, paths: [str]) -> codex.Item needs { std.sys.Fs } fails { Error } {
-    let text = std.json.encode(prompt)
-    let json = "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":$text}"
-    for i in 0..paths.len() {
-        let number = i + 1
-        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(paths[i], MAX_IMAGE_BYTES) else {
-            fail Error.Local { message: "Could not read image $number. Use a readable regular file no larger than 8 MiB." }
-        }
-        let eligible = try eligible_mime_type(bytes.view_of())
-        if eligible is .Err(.PixelLimit { .. }) {
-            fail Error.Local { message: "GIF image $number exceeds the 8,294,400-pixel limit." }
-        }
-        if eligible is .Err(_) {
-            fail Error.Local { message: "Could not decode GIF image $number." }
-        }
-        let .Ok(.Some(mime)) = eligible else {
-            fail Error.Local { message: "Unsupported format for image $number. Use PNG, JPEG, WebP, or a non-animated GIF." }
-        }
-        json.push(",{\"type\":\"input_image\",\"image_url\":\"data:$mime;base64,")
-        std.enc.push_base64(mut json, bytes.view_of(), bytes.len(), .Standard)
-        json.push("\"}")
+priv fn load_image(path: str, number: u64) -> str needs { std.sys.Fs } fails { Error } {
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(path, MAX_IMAGE_BYTES) else {
+        fail Error.Local { message: "Could not read image $number. Use a readable regular file no larger than 8 MiB." }
     }
+    let eligible = try eligible_mime_type(bytes.view_of())
+    if eligible is .Err(.PixelLimit { .. }) {
+        fail Error.Local { message: "GIF image $number exceeds the 8,294,400-pixel limit." }
+    }
+    if eligible is .Err(_) {
+        fail Error.Local { message: "Could not decode GIF image $number." }
+    }
+    let .Ok(.Some(mime)) = eligible else {
+        fail Error.Local { message: "Unsupported format for image $number. Use PNG, JPEG, WebP, or a non-animated GIF." }
+    }
+    let url = "data:$mime;base64,"
+    std.enc.push_base64(mut url, bytes.view_of(), bytes.len(), .Standard)
+    url
+}
+
+priv fn message_start(prompt: str) -> str {
+    let text = std.json.encode(prompt)
+    "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":$text}"
+}
+
+priv fn message_image(mut json: str, url: str) {
+    // Only the prompt needs escaping: media types are fixed and base64 is JSON-safe.
+    json.push(",{\"type\":\"input_image\",\"image_url\":\"")
+    json.push(url)
+    json.push("\"}")
+}
+
+priv fn message_finish(move json: str) -> codex.Item {
     json.push("]}")
     .Raw { json }
+}
+
+priv fn image_item(prompt: str, paths: [str]) -> codex.Item needs { std.sys.Fs } fails { Error } {
+    let json = message_start(prompt)
+    for i in 0..paths.len() { message_image(mut json, load_image(paths[i], i + 1)?) }
+    message_finish(move json)
 }
 
 priv fn answer_text(answer: codex.Answer) -> str {
