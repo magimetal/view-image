@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import ssl
 import subprocess
@@ -84,7 +85,7 @@ def build(scratch, lane, sandbox, fixture_url=None, *, tls=False):
         main.write_text(source, encoding="utf-8")
 
     env = os.environ.copy()
-    for key in ("BLOOD_CC", "VIEW_IMAGE_REQUIRE_OPENSSL"):
+    for key in ("BLOOD_TOOLCHAIN", "BLOOD_CC", "VIEW_IMAGE_REQUIRE_OPENSSL"):
         env.pop(key, None)
     env["BLOOD_NO_VERDICT_CACHE"] = "1"
     if lane != "stub":
@@ -95,10 +96,20 @@ def build(scratch, lane, sandbox, fixture_url=None, *, tls=False):
         env["BLOOD_CC"] = str(wrapper)
         env["VIEW_IMAGE_REQUIRE_OPENSSL"] = "1"
 
-    def blood(*args):
+    def blood(*args, capture=False):
         print(f"[{lane}] blood {' '.join(args)}", flush=True)
-        result = subprocess.run([*sandbox, "blood", *args], cwd=project, env=env)
+        result = subprocess.run([*sandbox, "blood", *args], cwd=project, env=env,
+                                stdout=subprocess.PIPE if capture else None, text=True)
+        if capture:
+            print(result.stdout.rstrip(), flush=True)
         require(result.returncode == 0, f"{lane}: blood {' '.join(args)} (exit {result.returncode})")
+        return result.stdout
+
+    pins = re.findall(r'^[ \t]*toolchain:[ \t]*"([0-9]+\.[0-9]+\.[0-9]+)"[ \t]*,?[ \t]*$',
+                      (project / "package.blood").read_text(encoding="utf-8"), re.MULTILINE)
+    require(len(pins) == 1, f"{lane}: expected one toolchain pin in package.blood")
+    version = blood("--version", capture=True).split()
+    require(version[:2] == ["blood", pins[0]], f"{lane}: expected Blood {pins[0]} from package.blood")
 
     blood("pkg", "fetch", "--offline")
     blood("check")
@@ -241,7 +252,8 @@ class FixtureServer(HTTPServer):
             conn.settimeout(5)
             try:
                 conn = self.tls.wrap_socket(conn, server_side=True)
-            except OSError:
+            except OSError as error:
+                self.handshake_errors.append(error.reason if isinstance(error, ssl.SSLError) else type(error).__name__)
                 conn.close()
                 raise
         return conn, addr
@@ -255,7 +267,7 @@ class FixtureServer(HTTPServer):
 def fixture(tls=None):
     with FixtureServer(("127.0.0.1", 0), Handler) as server:
         server.tls = tls
-        server.requests, server.replies = [], deque()
+        server.requests, server.replies, server.handshake_errors = [], deque(), []
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -329,6 +341,8 @@ def provider_checks(scratch, sandbox, binary, server, images, oversized):
     ]]
     call("model filtering and order", ["models"], [json_reply(dict(models=models))], out=b"vision\nVision_2.1-beta\n")
     call("no safe model IDs", ["models"], [json_reply(dict(models=models[1:-1]))], status=1,
+         err=b"Codex returned no usable model IDs.\n")
+    call("empty model list", ["models"], [json_reply(dict(models=[]))], status=1,
          err=b"Codex did not list any models for this account.\n")
     completed = stream(output("Completed answer.\n"), COMPLETE)
     ask("one image, keep final newline", images[:1], [completed], out=b"Completed answer.\n")
@@ -403,6 +417,7 @@ def tls_checks(scratch, offline, homes, image):
         loopback = sandbox_args(*homes, port=port)
         server.replies.append(stream(output("Verified answer."), COMPLETE))
         invoke(loopback, binary, home, "verified localhost TLS", args, out=b"Verified answer.\n")
+        require(not server.handshake_errors, "verified TLS: no handshake errors")
         require(len(server.requests) == 1, "verified TLS: one request")
         require(server.requests[0][:2] == ("POST", "/reply"), "verified TLS: method and path")
         wire(server.requests[0], [(image, "image/png")], "verified TLS")
@@ -411,12 +426,18 @@ def tls_checks(scratch, offline, homes, image):
         server.requests.clear()
         invoke(loopback, binary, home, "untrusted localhost TLS", args, status=1,
                err=b"TLS verification failed. Check system roots and network.\n")
-        require(not server.requests, "untrusted TLS: no HTTP submissions")
-    print("PASS fixture: verified TLS and refusal before sending to an untrusted peer", flush=True)
+        require(server.handshake_errors == ["TLSV1_ALERT_UNKNOWN_CA"], "untrusted TLS: expected an unknown-CA alert")
+        require(not server.requests, "untrusted TLS: no complete HTTP request")
+    print("PASS fixture: verified TLS; untrusted TLS sent an unknown-CA alert and no complete HTTP request", flush=True)
 
 
 def main():
     require(sys.platform == "darwin", "the built CLI suite needs macOS and the OpenSSL wrapper")
+    commit = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=ROOT, text=True).strip()
+    changes = subprocess.check_output(
+        ["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"], cwd=ROOT,
+    )
+    print(f"Commit: {commit} (worktree: {'dirty' if changes else 'clean'})", flush=True)
     # Capture both homes before setting disposable HOME for CLI subprocesses.
     homes = (Path.home(), Path(pwd.getpwuid(os.getuid()).pw_dir))
     offline = sandbox_args(*homes)

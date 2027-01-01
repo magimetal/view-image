@@ -95,11 +95,12 @@ priv fn run(cmd: Command) needs { Runtime } fails { Error, std.sys.IoError } {
         }
         .Models => {
             let models = client.models(cancel) catch { e => fail Error.Local { message: provider_error(e) } }
+            if models.is_empty() { fail Error.Local { message: "Codex did not list any models for this account." } }
             let out = ""
             for model in models {
                 if model_id(model.name) { out.push("${model.name}\n") }
             }
-            if out.is_empty() { fail Error.Local { message: "Codex did not list any models for this account." } }
+            if out.is_empty() { fail Error.Local { message: "Codex returned no usable model IDs." } }
             std.sys.Stdio.write_out(out)?
         }
         .Ask { model, paths, prompt } => {
