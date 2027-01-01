@@ -426,8 +426,8 @@ def tls_checks(scratch, offline, homes, image):
         server.requests.clear()
         invoke(loopback, binary, home, "untrusted localhost TLS", args, status=1,
                err=b"TLS verification failed. Check system roots and network.\n")
-        require(server.handshake_errors == ["TLSV1_ALERT_UNKNOWN_CA"], "untrusted TLS: expected an unknown-CA alert")
-        require(not server.requests, "untrusted TLS: no complete HTTP request")
+    require(server.handshake_errors == ["TLSV1_ALERT_UNKNOWN_CA"], "untrusted TLS: expected an unknown-CA alert")
+    require(not server.requests, "untrusted TLS: no complete HTTP request")
     print("PASS fixture: verified TLS; untrusted TLS sent an unknown-CA alert and no complete HTTP request", flush=True)
 
 
