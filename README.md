@@ -1,18 +1,18 @@
 # view-image
 
-Ask a Codex model one question about up to four local images. The CLI uses your ChatGPT subscription through [magi-code-blood's Codex client](https://github.com/magimetal/magi-code-blood/tree/main/packages/codex). It does not need an OpenAI API key or the official Codex CLI.
+Ask a Codex model one question about up to four local images. The CLI uses your ChatGPT subscription through [blood-codex](https://github.com/magimetal/blood-codex). It does not need an OpenAI API key or the official Codex CLI.
 
 ## Build
 
-Live requests require Apple silicon macOS, Blood 0.0.27, the Xcode Command Line Tools, and Homebrew OpenSSL. From this directory, with no toolchain override:
+Live requests require Apple silicon macOS, Blood 0.0.29, the Xcode Command Line Tools, and Homebrew OpenSSL. From this directory, with no toolchain override:
 
 ```sh
 unset BLOOD_TOOLCHAIN
-blood --version  # Expect 0.0.27 from the package pin.
+blood --version  # Expect 0.0.29 from the package pin.
 brew install openssl
 blood pkg fetch
 BLOOD_CC="$PWD/scripts/openssl-cc" blood check
-BLOOD_CC="$PWD/scripts/openssl-cc" blood build --frozen -o ./view-image
+BLOOD_CC="$PWD/scripts/openssl-cc" blood build --release --frozen -o ./view-image
 ```
 
 `blood pkg fetch` verifies the locked dependencies. `blood check` records the checked source for the frozen build.
@@ -65,7 +65,7 @@ python3 scripts/test-offline.py
 
 Use Python 3 and the [build prerequisites](#build). Run `blood pkg fetch` once if you need to populate the locked dependency cache. The suite checks that cache offline.
 
-The suite builds the unmodified CLI with the OpenSSL wrapper and checks OpenSSL and the system CA file without signing in. It also checks that a stub build refuses to sign in. Both CLIs run with disposable homes and no network access. A separate build in a temporary source copy may connect only to the loopback HTTP fixture. It uses synthetic credentials to check model filtering, image bytes and order, the size limit, streamed replies, and retries. The shipped CLI has no fixture switch. The suite never opens the sign-in port. The sandbox denies Blood and CLI subprocesses read and write access to your real sign-in directory.
+The suite builds the unmodified CLI with the OpenSSL wrapper and checks OpenSSL and the system CA file without signing in. It also checks that a stub build refuses to sign in. Both CLIs run with disposable homes and no network access. The suite runs Blood tests in dev, guarded dev, and guarded release. Separate builds from temporary source copies connect only to loopback fixtures. With synthetic credentials, they check model filtering, image bytes and order, size limits, streamed replies, and retries. The HTTPS fixture checks that a trusted certificate works and that an untrusted certificate causes the handshake to fail without a complete HTTP request. The shipped CLI has no fixture switch. The suite never opens the sign-in port. The sandbox denies Blood and CLI subprocesses read and write access to your real sign-in directory.
 
 For quick checks without OpenSSL, run `blood check`, `blood lint`, and `blood test`. They do not replace the full suite.
 

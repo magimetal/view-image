@@ -7,12 +7,9 @@ priv enum Error { Local { message: str } }
 
 priv fn model_id(s: str) -> bool {
     if s.is_empty() || s.starts_with("-") { return false }
-    for c in s.chars() {
-        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
-            return false
-        }
-    }
-    true
+    std.text.skip_bytes(s, 0) { b =>
+        std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.'
+    } == s.len()
 }
 
 priv fn command(args: [str]) -> Option<Command> {
@@ -98,11 +95,12 @@ priv fn run(cmd: Command) needs { Runtime } fails { Error, std.sys.IoError } {
         }
         .Models => {
             let models = client.models(cancel) catch { e => fail Error.Local { message: provider_error(e) } }
+            if models.is_empty() { fail Error.Local { message: "Codex did not list any models for this account." } }
             let out = ""
             for model in models {
                 if model_id(model.name) { out.push("${model.name}\n") }
             }
-            if out.is_empty() { fail Error.Local { message: "Codex did not list any models for this account." } }
+            if out.is_empty() { fail Error.Local { message: "Codex returned no usable model IDs." } }
             std.sys.Stdio.write_out(out)?
         }
         .Ask { model, paths, prompt } => {
