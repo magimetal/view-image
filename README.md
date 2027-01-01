@@ -4,11 +4,11 @@ Ask a Codex model one question about up to four local images. The CLI uses your 
 
 ## Build
 
-Live requests require Apple silicon macOS, Blood 0.0.29, the Xcode Command Line Tools, and Homebrew OpenSSL. From this directory, with no toolchain override:
+Live requests require Apple silicon macOS, Blood 0.0.30, and Homebrew OpenSSL. Install Xcode Command Line Tools that provide Apple Clang 17 or newer at `/usr/bin/clang`. The `scripts/openssl-cc` wrapper always runs that compiler, regardless of `PATH`. From this directory, with no toolchain override:
 
 ```sh
 unset BLOOD_TOOLCHAIN
-blood --version  # Expect 0.0.29 from the package pin.
+blood --version  # Expect 0.0.30 from the package pin.
 brew install openssl
 blood pkg fetch
 BLOOD_CC="$PWD/scripts/openssl-cc" blood check

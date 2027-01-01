@@ -1,10 +1,10 @@
 Package {
     name: "view_image"
     entry: "view_image.main"
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     deps: [Dep { name: "codex", source: .Git {
         url: "https://github.com/magimetal/blood-codex.git"
-        rev: "74f73162b362146715ce7af8f88f9c3d1b73743f"
+        rev: "f3afbecbcad0487d8f0780136ec7465242016ea8"
     }, allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "image", source: .Blood }
     ]
