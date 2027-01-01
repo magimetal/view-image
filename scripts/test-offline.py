@@ -390,6 +390,16 @@ def provider_checks(scratch, sandbox, binary, server, images, oversized):
         [json_reply(dict(error=dict(code="insufficient_quota", message=private)), status=429)],
         status=1, err=b"Account usage limit reached. Check subscription.\n")
 
+    # Both bodies cross Codex's 64 KiB error-body bound. Put the quota code
+    # past the short prose fallback but before the cut in the message.
+    large_message = private + "x" * 65_536
+    ask("oversized 429 with a complete quota code, no retry", one,
+        [json_reply(dict(error=dict(detail="x" * 400, code="usage_not_included", message=large_message)), status=429)],
+        status=1, err=b"Account usage limit reached. Check subscription.\n")
+    unavailable = json_reply(dict(error=dict(message=large_message)), status=503)
+    ask("oversized 503 preserves status and bounded retries", one, [unavailable] * 4,
+        status=1, err=b"Codex refused request (503).\n")
+
 
 def tls_checks(scratch, offline, homes, image):
     cert, key = scratch / "fixture-cert.pem", scratch / "fixture-key.pem"
